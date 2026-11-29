@@ -1,0 +1,12 @@
+{
+  "port": 38765,
+  "discoveryPort": 38766,
+  "pairingCode": "",
+  "mode": "mac_to_win",
+  "debounceMs": 300,
+  "pressEnterAfterPaste": false,
+  "alwaysShowHud": false,
+  "showMirrorHud": true,
+  "requireInputFocus": true,
+  "restoreClipboard": true
+}

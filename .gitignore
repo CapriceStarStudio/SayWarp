@@ -1,0 +1,10 @@
+# macOS / Windows 构建产物与临时文件
+mac/SayWarp.app/
+win/SayWarp.exe
+dist/
+*.zip
+*.dmg
+.DS_Store
+
+# Windows 本地运行时配置（含随机配对码，切勿提交到公开仓库）
+win/config.json
