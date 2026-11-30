@@ -38,11 +38,13 @@
     ```bash
     curl -fsSL https://raw.githubusercontent.com/CapriceStarStudio/SayWarp/main/mac/install.sh | bash
     ```
-  - **手动安装**：下载 `SayWarp-macOS-Universal.dmg`，双击将 `SayWarp.app` 拖入 `Applications`。
-    - 因开源项目未购买苹果开发者年费公证，首次双击若提示拦截，请先点弹窗中的 **完成（Done）** → 打开 **系统设置 → 隐私与安全性** 滑到底部点 **仍要打开（Open Anyway）**；或在终端执行一次 `xattr -cr /Applications/SayWarp.app`。
-- **Windows**：下载 `SayWarp-Windows.zip` 解压后直接双击 **`SayWarp.exe`**（免安装、无黑窗、内置 HiDPI 清单）。
-  - 支持 **Windows 10 / 11 (`x64`)**（系统自带 `.NET Framework 4.8`，无需额外安装运行库）。
-  - 开源未签名程序首次运行若弹出 Windows SmartScreen 蓝窗，点「**更多信息 → 仍要运行**」；防火墙提示请允许**专用网络**。
+  - **正式 DMG 镜像**：下载 `SayWarp-macOS-Universal.dmg`，双击将 `SayWarp.app` 拖入 `Applications`。
+  - **绿色便携版**：下载 `SayWarp-macOS-Universal.zip`，解压后直接双击 `SayWarp.app` 即可运行。
+  - *注：因开源项目未购买苹果开发者年费公证，通过浏览器下载的 `.dmg` / `.zip` 首次双击若提示拦截，请点 **完成（Done）** → **系统设置 → 隐私与安全性** 滑到底部点 **仍要打开（Open Anyway）**；或在终端执行一次 `xattr -cr /Applications/SayWarp.app`。*
+- **Windows**（支持 **Windows 10 / 11 `x64`**，内置 `.NET Framework 4.8` 零额外运行库）：
+  - **推荐 · 正式安装版**：下载并运行 **`SayWarp-Windows-Setup.exe`**（标准安装向导，自动创建**桌面快捷方式**、**开始菜单**与标准卸载项，配置自动存于 `%AppData%\SayWarp\`，覆盖升级不丢配对码）。
+  - **绿色便携版**：下载 **`SayWarp-Windows-Portable.zip`**，解压后直接双击 `SayWarp.exe` 即可无黑窗运行（配置存于同目录 `config.json`）。
+  - *注：开源未签名程序首次运行若弹出 Windows SmartScreen 蓝窗，点「**更多信息 → 仍要运行**」；防火墙提示请允许**专用网络**。*
 
 ## 3 步开始使用
 

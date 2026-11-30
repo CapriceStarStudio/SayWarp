@@ -1,6 +1,7 @@
 # macOS / Windows 构建产物与临时文件
 mac/SayWarp.app/
 win/SayWarp.exe
+win/dist/
 dist/
 *.zip
 *.dmg

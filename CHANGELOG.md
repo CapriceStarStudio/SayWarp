@@ -2,6 +2,15 @@
 
 All notable changes to **SayWarp** will be documented in this file.
 
+## [v0.1.1] - 2026-11-29
+
+完善双端安装体验，为 Windows 与 macOS 同时提供「正式安装版 + 绿色便携版」。
+
+### Added
+- **Windows 正式安装向导（`SayWarp-Windows-Setup.exe`）**：基于 Inno Setup 6 构建，默认免管理员权限安装到用户目录，内置勾选创建**桌面快捷方式**、**开始菜单**、可选开机自启与标准系统卸载程序；安装版自动将 `config.json` 持久保存至 `%AppData%\SayWarp\`，后续覆盖升级不丢配对码。
+- **Windows 绿色便携版（`SayWarp-Windows-Portable.zip`）**：保留单文件免安装版本，解压双击 `SayWarp.exe` 即可运行，配置保存在同目录。
+- **macOS 绿色便携包（`SayWarp-macOS-Universal.zip`）与一键安装脚本（`mac/install.sh`）**：除 `.dmg` 外同步发布 `.zip` 便携直开包，以及免 Gatekeeper 弹窗的终端一行安装脚本。
+
 ## [v0.1.0] - 2026-11-29
 
 首个公开开源版本，聚焦 **1 台 Mac ↔ 1 台 Windows** 零依赖、端到端加密的跨电脑语音文字传送。

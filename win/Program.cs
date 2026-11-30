@@ -21,8 +21,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("SayWarp")]
 [assembly: AssemblyDescription("Cross-computer voice-text portal for Mac <-> Windows")]
 [assembly: AssemblyProduct("SayWarp")]
-[assembly: AssemblyVersion("0.1.0.0")]
-[assembly: AssemblyFileVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.1.1.0")]
+[assembly: AssemblyFileVersion("0.1.1.0")]
 
 public sealed class SayWarpCryptoWin
 {
@@ -560,22 +560,34 @@ public static class SayWarpTrayApp
 
     private static string ResolveWritableConfigPath()
     {
-        string portable = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.json");
+        string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+        string portable = Path.Combine(baseDir, "config.json");
+        string appDataDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "SayWarp"
+        );
+        string appDataCfg = Path.Combine(appDataDir, "config.json");
+
+        // 正式安装版（目录内存在 Inno Setup 卸载程序 unins000.exe）优先把配置存到 %AppData%\SayWarp，
+        // 避免以后覆盖安装升级时丢失配对码与偏好设置；绿色便携版则直接存放在 exe 同目录。
+        bool isInstalled = File.Exists(Path.Combine(baseDir, "unins000.exe"));
+        if (isInstalled && !File.Exists(portable))
+        {
+            try { Directory.CreateDirectory(appDataDir); } catch { }
+            return appDataCfg;
+        }
+
         try
         {
-            string probe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ".saywarp_write_test");
+            string probe = Path.Combine(baseDir, ".saywarp_write_test");
             File.WriteAllText(probe, "");
             File.Delete(probe);
             return portable;
         }
         catch
         {
-            string appData = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "SayWarp"
-            );
-            try { Directory.CreateDirectory(appData); } catch { }
-            return Path.Combine(appData, "config.json");
+            try { Directory.CreateDirectory(appDataDir); } catch { }
+            return appDataCfg;
         }
     }
 

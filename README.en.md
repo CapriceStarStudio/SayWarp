@@ -38,11 +38,13 @@ Download installers from [GitHub Releases](https://github.com/CapriceStarStudio/
     ```bash
     curl -fsSL https://raw.githubusercontent.com/CapriceStarStudio/SayWarp/main/mac/install.sh | bash
     ```
-  - **Manual DMG**: Download `SayWarp-macOS-Universal.dmg` and drag `SayWarp.app` into `Applications`.
-    - Because this free open-source build is not Apple-notarized, if macOS shows *"Not Opened"*, click **Done** → open **System Settings → Privacy & Security**, scroll to the bottom and click **Open Anyway** (or run `xattr -cr /Applications/SayWarp.app` once).
-- **Windows (`SayWarp-Windows.zip`)**: Extract and double-click **`SayWarp.exe`** (portable, no installer, HiDPI-aware).
-  - Supports **Windows 10 / 11 (`x64`)** out of the box.
-  - If SmartScreen says "Windows protected your PC", choose **More info → Run anyway**; allow **Private networks** if Windows Firewall prompts.
+  - **Standard DMG**: Download `SayWarp-macOS-Universal.dmg` and drag `SayWarp.app` into `Applications`.
+  - **Portable ZIP**: Download `SayWarp-macOS-Universal.zip`, extract, and double-click `SayWarp.app` directly.
+  - *Note: Because this free open-source build is not Apple-notarized, if macOS shows "Not Opened" for browser-downloaded `.dmg`/`.zip`, click **Done** → open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** (or run `xattr -cr /Applications/SayWarp.app` once).*
+- **Windows** (**Windows 10 / 11 `x64`**, zero extra runtimes):
+  - **Recommended · Standard Installer**: Download and run **`SayWarp-Windows-Setup.exe`** (modern setup wizard with **Desktop shortcut**, **Start Menu** entry, clean uninstaller, and persistent `%AppData%\SayWarp\config.json` across upgrades).
+  - **Portable ZIP**: Download **`SayWarp-Windows-Portable.zip`**, extract, and double-click `SayWarp.exe` directly.
+  - *Note: If SmartScreen says "Windows protected your PC", choose **More info → Run anyway**; allow **Private networks** if Windows Firewall prompts.*
 
 ## Quick Start
 
