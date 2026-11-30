@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="README.md">简体中文</a> | <strong>English</strong> ·
-  <a href="https://github.com/capricechilde/SayWarp/releases">Releases</a> ·
+  <a href="https://github.com/CapriceStarStudio/SayWarp/releases">Releases</a> ·
   <a href="docs/DESIGN.md">Design (中文)</a> ·
   <a href="docs/ARCHITECTURE.md">Architecture & Crypto (中文)</a>
 </p>
@@ -31,7 +31,7 @@ Keep your favorite voice dictation setup (a Bluetooth voice remote + [SayAll](ht
 
 ## Install
 
-Download installers from [GitHub Releases](https://github.com/capricechilde/SayWarp/releases):
+Download installers from [GitHub Releases](https://github.com/CapriceStarStudio/SayWarp/releases):
 
 - **macOS (`SayWarp-macOS-Universal.dmg`)**: Drag `SayWarp.app` into `Applications`.
   - Supports **Apple Silicon (`arm64`)** and **Intel (`x86_64`)**, **macOS 13.0+**.
@@ -67,4 +67,4 @@ In `Mac → Win` mode, Mac only captures text inside its own invisible key windo
 
 ## License
 
-Released under the [MIT License](LICENSE). Feedback and bug reports via [Issues](https://github.com/capricechilde/SayWarp/issues) are always welcome!
+Released under the [MIT License](LICENSE). Feedback and bug reports via [Issues](https://github.com/CapriceStarStudio/SayWarp/issues) are always welcome!

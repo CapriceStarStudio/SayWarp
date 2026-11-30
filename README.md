@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong>简体中文</strong> | <a href="README.en.md">English</a> ·
-  <a href="https://github.com/capricechilde/SayWarp/releases">下载 Releases</a> ·
+  <a href="https://github.com/CapriceStarStudio/SayWarp/releases">下载 Releases</a> ·
   <a href="docs/DESIGN.md">设计理念</a> ·
   <a href="docs/ARCHITECTURE.md">架构与加密协议</a>
 </p>
@@ -31,7 +31,7 @@
 
 ## 安装与支持系统
 
-前往 [GitHub Releases](https://github.com/capricechilde/SayWarp/releases) 下载对应平台安装包：
+前往 [GitHub Releases](https://github.com/CapriceStarStudio/SayWarp/releases) 下载对应平台安装包：
 
 - **macOS**：下载 `SayWarp-macOS-Universal.dmg`，双击将 `SayWarp.app` 拖入 `Applications`。
   - 支持 **Apple Silicon (`arm64`)** 与 **Intel (`x86_64`)**，要求 **macOS 13.0+**。
@@ -78,4 +78,4 @@
 
 ## 开源协议
 
-基于 [MIT License](LICENSE) 开源。在真实环境中试用并通过 [Issues](https://github.com/capricechilde/SayWarp/issues) 反馈体验与建议，就是对本项目最大的支持！
+基于 [MIT License](LICENSE) 开源。在真实环境中试用并通过 [Issues](https://github.com/CapriceStarStudio/SayWarp/issues) 反馈体验与建议，就是对本项目最大的支持！
