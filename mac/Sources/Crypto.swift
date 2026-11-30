@@ -77,7 +77,16 @@ final class WarpCrypto {
         return Data(result)
     }
 
-    static func deriveSession(masterKey: Data, serverNonce: Data, clientNonce: Data) -> (crypto: WarpCrypto, clientProof: Data, expectedServerProof: Data) {
+    struct SessionDerivation {
+        let crypto: WarpCrypto
+        let sessionSeed: Data
+        let encKey: Data
+        let macKey: Data
+        let clientProof: Data
+        let expectedServerProof: Data
+    }
+
+    static func deriveSessionDetails(masterKey: Data, serverNonce: Data, clientNonce: Data) -> SessionDerivation {
         var combined = Data()
         combined.append(serverNonce)
         combined.append(clientNonce)
@@ -94,7 +103,19 @@ final class WarpCrypto {
         serverAuthInput.append(combined)
         let expectedServerProof = hmacSHA256(key: macKey, data: serverAuthInput)
 
-        return (WarpCrypto(encKey: encKey, macKey: macKey), clientProof, expectedServerProof)
+        return SessionDerivation(
+            crypto: WarpCrypto(encKey: encKey, macKey: macKey),
+            sessionSeed: sessionSeed,
+            encKey: encKey,
+            macKey: macKey,
+            clientProof: clientProof,
+            expectedServerProof: expectedServerProof
+        )
+    }
+
+    static func deriveSession(masterKey: Data, serverNonce: Data, clientNonce: Data) -> (crypto: WarpCrypto, clientProof: Data, expectedServerProof: Data) {
+        let d = deriveSessionDetails(masterKey: masterKey, serverNonce: serverNonce, clientNonce: clientNonce)
+        return (d.crypto, d.clientProof, d.expectedServerProof)
     }
 
     static func constantTimeEqual(_ a: Data, _ b: Data) -> Bool {
@@ -115,6 +136,11 @@ final class WarpCrypto {
         }()
 
         let iv = try Self.randomBytes(kCCBlockSizeAES128)
+        return try sealWithIV(plaintext: plaintext, direction: direction, seq: seq, iv: iv)
+    }
+
+    func sealWithIV(plaintext: Data, direction: UInt8, seq: UInt64, iv: Data) throws -> [String: Any] {
+        guard iv.count == kCCBlockSizeAES128 else { throw CryptoError.encryptionFailed }
         let ciphertext = try aes256CBCEncrypt(plaintext: plaintext, iv: iv)
         let mac = computeFrameMAC(direction: direction, seq: seq, iv: iv, ciphertext: ciphertext)
 

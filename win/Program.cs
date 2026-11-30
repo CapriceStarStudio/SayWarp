@@ -101,6 +101,27 @@ public sealed class SayWarpCryptoWin
         return result;
     }
 
+    public static void DeriveSessionDetails(
+        byte[] masterKey,
+        byte[] serverNonce,
+        byte[] clientNonce,
+        out SayWarpCryptoWin crypto,
+        out byte[] sessionSeed,
+        out byte[] encKey,
+        out byte[] macKey,
+        out byte[] expectedClientProof,
+        out byte[] serverProof)
+    {
+        byte[] combined = Concat(serverNonce, clientNonce);
+        sessionSeed = HmacSha256(masterKey, combined);
+        encKey = HmacSha256(sessionSeed, Encoding.UTF8.GetBytes("saywarp-enc-v2"));
+        macKey = HmacSha256(sessionSeed, Encoding.UTF8.GetBytes("saywarp-mac-v2"));
+
+        expectedClientProof = HmacSha256(macKey, Concat(Encoding.UTF8.GetBytes("client-auth-v2"), combined));
+        serverProof = HmacSha256(macKey, Concat(Encoding.UTF8.GetBytes("server-auth-v2"), combined));
+        crypto = new SayWarpCryptoWin(encKey, macKey);
+    }
+
     public static void DeriveSession(
         byte[] masterKey,
         byte[] serverNonce,
@@ -109,14 +130,19 @@ public sealed class SayWarpCryptoWin
         out byte[] expectedClientProof,
         out byte[] serverProof)
     {
-        byte[] combined = Concat(serverNonce, clientNonce);
-        byte[] sessionSeed = HmacSha256(masterKey, combined);
-        byte[] encKey = HmacSha256(sessionSeed, Encoding.UTF8.GetBytes("saywarp-enc-v2"));
-        byte[] macKey = HmacSha256(sessionSeed, Encoding.UTF8.GetBytes("saywarp-mac-v2"));
-
-        expectedClientProof = HmacSha256(macKey, Concat(Encoding.UTF8.GetBytes("client-auth-v2"), combined));
-        serverProof = HmacSha256(macKey, Concat(Encoding.UTF8.GetBytes("server-auth-v2"), combined));
-        crypto = new SayWarpCryptoWin(encKey, macKey);
+        byte[] sessionSeed;
+        byte[] encKey;
+        byte[] macKey;
+        DeriveSessionDetails(
+            masterKey,
+            serverNonce,
+            clientNonce,
+            out crypto,
+            out sessionSeed,
+            out encKey,
+            out macKey,
+            out expectedClientProof,
+            out serverProof);
     }
 
     public static bool ConstantTimeEqual(byte[] a, byte[] b)
@@ -136,6 +162,13 @@ public sealed class SayWarpCryptoWin
             seq = _sendSeq;
         }
         byte[] iv = RandomBytes(16);
+        return SealWithIV(plaintext, direction, seq, iv);
+    }
+
+    public Dictionary<string, object> SealWithIV(byte[] plaintext, byte direction, ulong seq, byte[] iv)
+    {
+        if (iv == null || iv.Length != 16)
+            throw new InvalidOperationException("invalid iv length");
         byte[] ct = AesEncrypt(plaintext, iv);
         byte[] mac = ComputeFrameMac(direction, seq, iv, ct);
         return new Dictionary<string, object>
@@ -345,6 +378,19 @@ public static class SayWarpTrayApp
 
     [DllImport("kernel32.dll")]
     private static extern bool AllocConsole();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AttachConsole(uint dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GetStdHandle(int nStdHandle);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetFileType(IntPtr hFile);
+
+    private const uint ATTACH_PARENT_PROCESS = 0xFFFFFFFF;
+    private const int STD_OUTPUT_HANDLE = -11;
+    private const uint FILE_TYPE_UNKNOWN = 0x0000;
 
     [DllImport("user32.dll")]
     private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
@@ -562,20 +608,76 @@ public static class SayWarpTrayApp
         return "Mac->Win";
     }
 
+    private static void EnsureConsoleForCli()
+    {
+        try
+        {
+            IntPtr hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+            bool hasStdOut = (hOut != IntPtr.Zero && hOut != new IntPtr(-1) && GetFileType(hOut) != FILE_TYPE_UNKNOWN);
+            if (!hasStdOut)
+            {
+                if (!AttachConsole(ATTACH_PARENT_PROCESS))
+                {
+                    AllocConsole();
+                }
+                Stream stdOutStream = Console.OpenStandardOutput();
+                if (stdOutStream != null && stdOutStream != Stream.Null)
+                {
+                    Console.SetOut(new StreamWriter(stdOutStream, new UTF8Encoding(false)) { AutoFlush = true });
+                }
+                Stream stdErrStream = Console.OpenStandardError();
+                if (stdErrStream != null && stdErrStream != Stream.Null)
+                {
+                    Console.SetError(new StreamWriter(stdErrStream, new UTF8Encoding(false)) { AutoFlush = true });
+                }
+            }
+            else
+            {
+                Console.OutputEncoding = new UTF8Encoding(false);
+            }
+        }
+        catch { }
+    }
+
     [STAThread]
-    public static void Main(string[] args)
+    public static int Main(string[] args)
     {
         bool consoleMode = false;
+        bool selftestMode = false;
+        string selftestPath = null;
         if (args != null)
         {
             for (int i = 0; i < args.Length; i++)
             {
-                string a = (args[i] ?? "").Trim().ToLowerInvariant();
+                string raw = (args[i] ?? "").Trim();
+                string a = raw.ToLowerInvariant();
                 if (a == "--console" || a == "-console" || a == "/console")
                 {
                     consoleMode = true;
                 }
+                else if (a == "--selftest" || a == "-selftest" || a == "/selftest")
+                {
+                    selftestMode = true;
+                    if (i + 1 < args.Length)
+                    {
+                        selftestPath = args[i + 1];
+                        i++;
+                    }
+                }
+                else if (a.StartsWith("--selftest="))
+                {
+                    selftestMode = true;
+                    selftestPath = raw.Substring("--selftest=".Length);
+                }
             }
+        }
+
+        if (selftestMode)
+        {
+            EnsureConsoleForCli();
+            int exitCode = SayWarpSelfTestRunner.Run(selftestPath);
+            try { Console.Out.Flush(); Console.Error.Flush(); } catch { }
+            return exitCode;
         }
 
         if (consoleMode)
@@ -591,6 +693,7 @@ public static class SayWarpTrayApp
         string exePath = Application.ExecutablePath;
         string cfgPath = ResolveWritableConfigPath();
         Run(cfgPath, exePath, consoleMode);
+        return 0;
     }
 
     private static string ResolveWritableConfigPath()
@@ -3078,5 +3181,391 @@ public static class SayWarpTrayApp
                 }
             }
         };
+    }
+}
+
+internal static class SayWarpSelfTestRunner
+{
+    private static int _total;
+    private static int _passed;
+
+    public static int Run(string vectorPath)
+    {
+        _total = 0;
+        _passed = 0;
+
+        if (string.IsNullOrEmpty(vectorPath))
+        {
+            Console.Error.WriteLine("Usage: SayWarp.exe --selftest <path-to-test-vectors.json>");
+            return 1;
+        }
+
+        if (!File.Exists(vectorPath))
+        {
+            Console.Error.WriteLine("[FAIL] Test vectors file not found: " + vectorPath);
+            return 1;
+        }
+
+        Dictionary<string, object> v2;
+        try
+        {
+            string rawJson = File.ReadAllText(vectorPath, Encoding.UTF8);
+            var serializer = new JavaScriptSerializer();
+            object parsed = serializer.DeserializeObject(rawJson);
+            var root = parsed as Dictionary<string, object>;
+            if (root == null || !root.ContainsKey("v2"))
+            {
+                Console.Error.WriteLine("[FAIL] Missing top-level 'v2' object in: " + vectorPath);
+                return 1;
+            }
+            v2 = root["v2"] as Dictionary<string, object>;
+            if (v2 == null)
+            {
+                Console.Error.WriteLine("[FAIL] Invalid 'v2' section in: " + vectorPath);
+                return 1;
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("[FAIL] Failed to parse JSON: " + ex.Message);
+            return 1;
+        }
+
+        RunNormalizeCodeTests(GetList(v2, "normalize_code"));
+        RunMasterKeyTests(GetList(v2, "master_key"));
+        RunSessionDeriveTests(GetList(v2, "session_derive"));
+        RunFrameTests(GetList(v2, "frames"));
+        RunFrameRejectTests(GetList(v2, "frame_rejects"));
+
+        Console.WriteLine("Summary: " + _passed + "/" + _total + " passed");
+        return (_total > 0 && _passed == _total) ? 0 : 1;
+    }
+
+    private static void Record(string label, bool passed, string detail)
+    {
+        _total++;
+        if (passed)
+        {
+            _passed++;
+            Console.WriteLine("[PASS] " + label);
+        }
+        else
+        {
+            string suffix = string.IsNullOrEmpty(detail) ? "" : (" - " + detail);
+            Console.WriteLine("[FAIL] " + label + suffix);
+        }
+    }
+
+    private static System.Collections.IList GetList(Dictionary<string, object> dict, string key)
+    {
+        if (dict == null || !dict.ContainsKey(key)) return null;
+        return dict[key] as System.Collections.IList;
+    }
+
+    private static string GetString(Dictionary<string, object> dict, string key)
+    {
+        if (dict == null || !dict.ContainsKey(key) || dict[key] == null) return null;
+        return dict[key] as string;
+    }
+
+    private static void RunNormalizeCodeTests(System.Collections.IList items)
+    {
+        if (items == null || items.Count == 0)
+        {
+            Record("v2/normalize_code", false, "missing or empty section");
+            return;
+        }
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            var item = items[i] as Dictionary<string, object>;
+            string name = GetString(item, "name") ?? "(unnamed)";
+            string label = "v2/normalize_code/" + name;
+            string input = GetString(item, "input");
+            string expected = GetString(item, "expected");
+            if (input == null || expected == null)
+            {
+                Record(label, false, "missing fields");
+                continue;
+            }
+            string actual = SayWarpCryptoWin.NormalizeCode(input);
+            if (actual == expected)
+            {
+                Record(label, true, null);
+            }
+            else
+            {
+                Record(label, false, "expected '" + expected + "', got '" + actual + "'");
+            }
+        }
+    }
+
+    private static void RunMasterKeyTests(System.Collections.IList items)
+    {
+        if (items == null || items.Count == 0)
+        {
+            Record("v2/master_key", false, "missing or empty section");
+            return;
+        }
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            var item = items[i] as Dictionary<string, object>;
+            string name = GetString(item, "name") ?? "(unnamed)";
+            string label = "v2/master_key/" + name;
+            string code = GetString(item, "pairing_code");
+            string expectedB64 = GetString(item, "expected_master_key_b64");
+            if (code == null || expectedB64 == null)
+            {
+                Record(label, false, "missing fields");
+                continue;
+            }
+            byte[] actual = SayWarpCryptoWin.DeriveMasterKey(code);
+            string actualB64 = Convert.ToBase64String(actual);
+            if (actualB64 == expectedB64)
+            {
+                Record(label, true, null);
+            }
+            else
+            {
+                Record(label, false, "expected " + expectedB64 + ", got " + actualB64);
+            }
+        }
+    }
+
+    private static void RunSessionDeriveTests(System.Collections.IList items)
+    {
+        if (items == null || items.Count == 0)
+        {
+            Record("v2/session_derive", false, "missing or empty section");
+            return;
+        }
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            var item = items[i] as Dictionary<string, object>;
+            string name = GetString(item, "name") ?? "(unnamed)";
+            string label = "v2/session_derive/" + name;
+            try
+            {
+                string mkB64 = GetString(item, "master_key_b64");
+                string snB64 = GetString(item, "server_nonce_b64");
+                string cnB64 = GetString(item, "client_nonce_b64");
+                string expSeed = GetString(item, "expected_seed_b64");
+                string expEnc = GetString(item, "expected_enc_key_b64");
+                string expMac = GetString(item, "expected_mac_key_b64");
+                string expClientProof = GetString(item, "expected_client_proof_b64");
+                string expServerProof = GetString(item, "expected_server_proof_b64");
+
+                if (mkB64 == null || snB64 == null || cnB64 == null ||
+                    expSeed == null || expEnc == null || expMac == null ||
+                    expClientProof == null || expServerProof == null)
+                {
+                    Record(label, false, "missing fields");
+                    continue;
+                }
+
+                byte[] mk = Convert.FromBase64String(mkB64);
+                byte[] sn = Convert.FromBase64String(snB64);
+                byte[] cn = Convert.FromBase64String(cnB64);
+
+                SayWarpCryptoWin crypto;
+                byte[] seed;
+                byte[] encKey;
+                byte[] macKey;
+                byte[] clientProof;
+                byte[] serverProof;
+                SayWarpCryptoWin.DeriveSessionDetails(
+                    mk, sn, cn,
+                    out crypto, out seed, out encKey, out macKey,
+                    out clientProof, out serverProof);
+
+                var mismatches = new List<string>();
+                if (Convert.ToBase64String(seed) != expSeed) mismatches.Add("seed");
+                if (Convert.ToBase64String(encKey) != expEnc) mismatches.Add("encKey");
+                if (Convert.ToBase64String(macKey) != expMac) mismatches.Add("macKey");
+                if (Convert.ToBase64String(clientProof) != expClientProof) mismatches.Add("clientProof");
+                if (Convert.ToBase64String(serverProof) != expServerProof) mismatches.Add("serverProof");
+
+                if (mismatches.Count == 0)
+                {
+                    Record(label, true, null);
+                }
+                else
+                {
+                    Record(label, false, "mismatch: " + string.Join(", ", mismatches.ToArray()));
+                }
+            }
+            catch (Exception ex)
+            {
+                Record(label, false, "unexpected error: " + ex.Message);
+            }
+        }
+    }
+
+    private static void RunFrameTests(System.Collections.IList items)
+    {
+        if (items == null || items.Count == 0)
+        {
+            Record("v2/frames", false, "missing or empty section");
+            return;
+        }
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            var item = items[i] as Dictionary<string, object>;
+            string name = GetString(item, "name") ?? "(unnamed)";
+            string label = "v2/frames/" + name;
+            try
+            {
+                string encB64 = GetString(item, "enc_key_b64");
+                string macB64 = GetString(item, "mac_key_b64");
+                string ivB64 = GetString(item, "iv_b64");
+                string plaintextUtf8 = GetString(item, "plaintext_utf8");
+                string expCtB64 = GetString(item, "expected_ct_b64");
+                string expMacB64 = GetString(item, "expected_mac_b64");
+
+                if (item == null || encB64 == null || macB64 == null || ivB64 == null ||
+                    plaintextUtf8 == null || expCtB64 == null || expMacB64 == null ||
+                    !item.ContainsKey("direction") || !item.ContainsKey("seq"))
+                {
+                    Record(label, false, "missing fields");
+                    continue;
+                }
+
+                byte[] encKey = Convert.FromBase64String(encB64);
+                byte[] macKey = Convert.FromBase64String(macB64);
+                byte[] iv = Convert.FromBase64String(ivB64);
+                byte dir = Convert.ToByte(item["direction"]);
+                ulong seq = Convert.ToUInt64(item["seq"]);
+
+                var sender = new SayWarpCryptoWin(encKey, macKey);
+                var receiver = new SayWarpCryptoWin(encKey, macKey);
+
+                Dictionary<string, object> sealedEnv = sender.SealWithIV(
+                    Encoding.UTF8.GetBytes(plaintextUtf8),
+                    dir,
+                    seq,
+                    iv);
+
+                string actualCt = sealedEnv["ct"] as string;
+                string actualMac = sealedEnv["mac"] as string;
+
+                var mismatches = new List<string>();
+                if (actualCt != expCtB64) mismatches.Add("ct");
+                if (actualMac != expMacB64) mismatches.Add("mac");
+
+                var openEnv = new Dictionary<string, object>
+                {
+                    { "s", seq },
+                    { "iv", ivB64 },
+                    { "ct", expCtB64 },
+                    { "mac", expMacB64 }
+                };
+                byte[] decrypted = receiver.Open(openEnv, dir);
+                string decryptedStr = Encoding.UTF8.GetString(decrypted);
+                if (decryptedStr != plaintextUtf8) mismatches.Add("decrypted_plaintext");
+
+                if (mismatches.Count == 0)
+                {
+                    Record(label, true, null);
+                }
+                else
+                {
+                    Record(label, false, "mismatch: " + string.Join(", ", mismatches.ToArray()));
+                }
+            }
+            catch (Exception ex)
+            {
+                Record(label, false, "unexpected error: " + ex.Message);
+            }
+        }
+    }
+
+    private static string MapOpenError(string message)
+    {
+        if (message == "mac mismatch") return "mac_mismatch";
+        if (message == "replay detected") return "replay_detected";
+        if (message == "invalid frame" || message == "invalid frame sizes") return "invalid_frame";
+        return message ?? "";
+    }
+
+    private static void RunFrameRejectTests(System.Collections.IList items)
+    {
+        if (items == null || items.Count == 0)
+        {
+            Record("v2/frame_rejects", false, "missing or empty section");
+            return;
+        }
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            var item = items[i] as Dictionary<string, object>;
+            string name = GetString(item, "name") ?? "(unnamed)";
+            string label = "v2/frame_rejects/" + name;
+            try
+            {
+                string encB64 = GetString(item, "enc_key_b64");
+                string macB64 = GetString(item, "mac_key_b64");
+                string expectedErr = GetString(item, "expected_error");
+                var frame = (item != null && item.ContainsKey("frame")) ? (item["frame"] as Dictionary<string, object>) : null;
+
+                if (item == null || encB64 == null || macB64 == null ||
+                    expectedErr == null || frame == null || !item.ContainsKey("direction"))
+                {
+                    Record(label, false, "missing fields");
+                    continue;
+                }
+
+                byte[] encKey = Convert.FromBase64String(encB64);
+                byte[] macKey = Convert.FromBase64String(macB64);
+                byte dir = Convert.ToByte(item["direction"]);
+                System.Collections.IList setupFrames = GetList(item, "setup_valid_frames");
+
+                var receiver = new SayWarpCryptoWin(encKey, macKey);
+
+                bool setupFailed = false;
+                if (setupFrames != null)
+                {
+                    for (int s = 0; s < setupFrames.Count; s++)
+                    {
+                        var sf = setupFrames[s] as Dictionary<string, object>;
+                        try
+                        {
+                            receiver.Open(sf, dir);
+                        }
+                        catch (Exception sex)
+                        {
+                            Record(label, false, "setup frame #" + s + " failed: " + sex.Message);
+                            setupFailed = true;
+                            break;
+                        }
+                    }
+                }
+                if (setupFailed) continue;
+
+                try
+                {
+                    receiver.Open(frame, dir);
+                    Record(label, false, "expected error '" + expectedErr + "', but Open succeeded");
+                }
+                catch (InvalidOperationException iex)
+                {
+                    string actualErr = MapOpenError(iex.Message);
+                    if (actualErr == expectedErr)
+                    {
+                        Record(label, true, null);
+                    }
+                    else
+                    {
+                        Record(label, false, "expected '" + expectedErr + "', got '" + actualErr + "'");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Record(label, false, "unexpected error: " + ex.Message);
+            }
+        }
     }
 }

@@ -35,4 +35,4 @@ SayWarp.exe
 
 - [ ] 确认未提交任何个人 `win/config.json` 或随机配对码。
 - [ ] `UNIVERSAL=1 ./mac/build.sh` 编译无报错、无警告。
-- [ ] 如改动加密或消息协议，请同步更新 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+- [ ] 如改动加密或消息协议，两端自检必须全部通过（macOS：`bash mac/selftest.sh`；Windows：`win\SayWarp.exe --selftest docs\test-vectors.json`），并同步更新 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
