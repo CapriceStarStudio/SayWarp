@@ -9,3 +9,5 @@ dist/
 
 # Windows 本地运行时配置（含随机配对码，切勿提交到公开仓库）
 win/config.json
+win/saywarp.log*
+*.log

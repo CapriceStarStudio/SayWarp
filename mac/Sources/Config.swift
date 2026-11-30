@@ -99,3 +99,57 @@ struct WarpConfig: Codable {
         }
     }
 }
+
+/// 轻量落盘诊断日志（~/Library/Logs/SayWarp.log，超过 512KB 自动轮转，不记录语音正文或配对码）
+enum WarpLog {
+    private static let queue = DispatchQueue(label: "com.saywarp.mac.log")
+    private static let maxBytes: UInt64 = 512 * 1024
+    private static let formatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        return f
+    }()
+
+    static var logURL: URL {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return home
+            .appendingPathComponent("Library/Logs", isDirectory: true)
+            .appendingPathComponent("SayWarp.log")
+    }
+
+    static func write(_ message: String) {
+        let ts = formatter.string(from: Date())
+        let line = "[\(ts)] \(message)\n"
+        queue.async {
+            let fm = FileManager.default
+            let url = logURL
+            let dir = url.deletingLastPathComponent()
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            if let attrs = try? fm.attributesOfItem(atPath: url.path),
+               let size = attrs[.size] as? UInt64,
+               size > maxBytes {
+                let backup = url.appendingPathExtension("old")
+                try? fm.removeItem(at: backup)
+                try? fm.moveItem(at: url, to: backup)
+            }
+            if !fm.fileExists(atPath: url.path) {
+                fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+            }
+            if let data = line.data(using: .utf8),
+               let fh = try? FileHandle(forWritingTo: url) {
+                defer { try? fh.close() }
+                _ = try? fh.seekToEnd()
+                try? fh.write(contentsOf: data)
+            }
+        }
+    }
+
+    static func ensureExists() {
+        let fm = FileManager.default
+        let url = logURL
+        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: url.path) {
+            fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
+    }
+}

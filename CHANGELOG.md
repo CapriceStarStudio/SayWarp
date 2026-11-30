@@ -2,6 +2,17 @@
 
 All notable changes to **SayWarp** will be documented in this file.
 
+## [v0.1.2] - 2026-11-30
+
+增强微信与 KVM 跨机剪贴板场景下的上屏稳定性，并新增双端隐私安全落盘诊断日志。
+
+### Improved & Added
+- **Windows 粘贴链路加固**：剪贴板写入重试从 150ms 放宽至 450ms（10 次 OLE `Clipboard.SetText` + 5 次原生 Win32 `OpenClipboard/SetClipboardData` 强写回退），并将粘贴等待超时放宽至 5 秒，显著降低微信、Oink/Deskflow 共享剪贴板并发锁死时的偶发上屏失败。
+- **双端隐私脱敏诊断日志（512 KB 自动轮转）**：
+  - Windows 端在 `config.json` 同目录自动记录 `saywarp.log`，托盘菜单新增「打开诊断日志 (saywarp.log)」。发生上屏失败时自动记录失败阶段、Win32 错误码、当前前台窗口进程/类名，以及当前锁住剪贴板的占用进程名（`GetOpenClipboardWindow`）。
+  - macOS 端自动记录至 `~/Library/Logs/SayWarp.log`，菜单栏新增「打开诊断日志 (SayWarp.log)」。
+  - 落盘日志严格脱敏，绝不将用户语音原文或 8 位配对码写入磁盘。
+
 ## [v0.1.1] - 2026-11-29
 
 完善双端安装体验，为 Windows 与 macOS 同时提供「正式安装版 + 绿色便携版」。

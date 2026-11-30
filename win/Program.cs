@@ -21,8 +21,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("SayWarp")]
 [assembly: AssemblyDescription("Cross-computer voice-text portal for Mac <-> Windows")]
 [assembly: AssemblyProduct("SayWarp")]
-[assembly: AssemblyVersion("0.1.1.0")]
-[assembly: AssemblyFileVersion("0.1.1.0")]
+[assembly: AssemblyVersion("0.1.2.0")]
+[assembly: AssemblyFileVersion("0.1.2.0")]
 
 public sealed class SayWarpCryptoWin
 {
@@ -312,6 +312,9 @@ public static class SayWarpTrayApp
     private const string ModeAuto = "auto";
     private const string RunRegPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunRegName = "SayWarpWin";
+    private const uint CF_UNICODETEXT = 13;
+    private const uint GMEM_MOVEABLE = 0x0002;
+    private const long MaxLogFileBytes = 512 * 1024;
 
     [DllImport("user32.dll")]
     private static extern bool GetCursorPos(out POINT lpPoint);
@@ -369,6 +372,36 @@ public static class SayWarpTrayApp
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyIcon(IntPtr hIcon);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetOpenClipboardWindow();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetClipboardOwner();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool OpenClipboard(IntPtr hWndNewOwner);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool CloseClipboard();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool EmptyClipboard();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GlobalLock(IntPtr hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GlobalUnlock(IntPtr hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GlobalFree(IntPtr hMem);
 
     private sealed class ActiveSession
     {
@@ -440,9 +473,11 @@ public static class SayWarpTrayApp
     private static ActiveSession _activeSession = null;
     private static AppConfig _cfg = new AppConfig();
     private static string _configPath;
+    private static string _logPath;
     private static string _exePath;
     private static bool _consoleMode;
     private static byte[] _masterKey;
+    private static volatile string _pasteStage = "idle";
     private static long _ignoreInputUntilTicks = 0;
     private static long _lastWinActivityTicks = 0;
     private static IntPtr _ibeamCursorHandle = IntPtr.Zero;
@@ -606,6 +641,8 @@ public static class SayWarpTrayApp
             }
 
             _configPath = configPath;
+            string cfgDir = Path.GetDirectoryName(configPath);
+            _logPath = Path.Combine(string.IsNullOrEmpty(cfgDir) ? AppDomain.CurrentDomain.BaseDirectory : cfgDir, "saywarp.log");
             _exePath = exePath;
             _consoleMode = consoleMode;
 
@@ -639,11 +676,12 @@ public static class SayWarpTrayApp
             tcpThread.Start();
 
             string lanIps = string.Join(", ", GetLanIPs());
-            Log("SayWarp 双向加密引擎已启动");
+            Log("SayWarp 双向加密引擎已启动 (v0.1.2)");
             Log("当前角色模式  : " + ModeLabel(_cfg.mode));
             Log("本机局域网 IP : " + lanIps);
             Log("端口 TCP/UDP  : " + _cfg.port + " / " + _cfg.discoveryPort);
-            Log("随机配对码    : " + _cfg.pairingCode);
+            Log("随机配对码    : " + _cfg.pairingCode, "随机配对码已就绪 (长度=" + _cfg.pairingCode.Length + ")");
+            Log("诊断日志文件  : " + _logPath);
 
             if (!consoleMode)
             {
@@ -1347,7 +1385,10 @@ public static class SayWarpTrayApp
         _lastPreviewPayload = "";
 
         var preview = text.Length > 36 ? text.Substring(0, 36) + "..." : text;
-        Log("发送加密语音到 Mac (" + text.Length + "字): " + preview.Replace("\r", " ").Replace("\n", " "));
+        Log(
+            "发送加密语音到 Mac (" + text.Length + "字): " + preview.Replace("\r", " ").Replace("\n", " "),
+            "发送加密语音到 Mac (" + text.Length + "字)"
+        );
 
         bool sent = SendEncryptedToActiveMac(new Dictionary<string, object>
         {
@@ -1553,6 +1594,20 @@ public static class SayWarpTrayApp
         var miLog = new ToolStripMenuItem("查看实时日志窗口");
         miLog.Click += (s, e) => ShowLogWindow();
 
+        var miLogFile = new ToolStripMenuItem("打开诊断日志 (saywarp.log)");
+        miLogFile.Click += (s, e) =>
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(_logPath))
+                {
+                    if (!File.Exists(_logPath)) File.WriteAllText(_logPath, "", new UTF8Encoding(false));
+                    Process.Start("notepad.exe", _logPath);
+                }
+            }
+            catch { }
+        };
+
         var miConfig = new ToolStripMenuItem("打开配置文件 (config.json)");
         miConfig.Click += (s, e) =>
         {
@@ -1585,6 +1640,7 @@ public static class SayWarpTrayApp
         menu.Items.Add(miRegen);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(miLog);
+        menu.Items.Add(miLogFile);
         menu.Items.Add(miConfig);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(miExit);
@@ -1683,7 +1739,7 @@ public static class SayWarpTrayApp
         DisconnectActiveSession();
 
         _miCode.Text = "配对码: " + _cfg.pairingCode + "  (点击复制)";
-        Log("已更换新随机配对码: " + _cfg.pairingCode);
+        Log("已更换新随机配对码: " + _cfg.pairingCode, "已更换新随机配对码");
         CopyToClipboardWithTip(_cfg.pairingCode, "新配对码 " + _cfg.pairingCode + " 已生成并复制到剪贴板。");
     }
 
@@ -1970,15 +2026,24 @@ public static class SayWarpTrayApp
 
     private static void Log(string message)
     {
-        string line = "[" + DateTime.Now.ToString("HH:mm:ss") + "] " + message;
+        Log(message, message);
+    }
+
+    /// 内存/实时日志窗口可显示简短预览；落盘诊断日志自动脱敏，不记录语音正文或配对码
+    private static void Log(string uiMessage, string diskMessage)
+    {
+        DateTime now = DateTime.Now;
+        string uiLine = "[" + now.ToString("HH:mm:ss") + "] " + uiMessage;
+        string diskLine = "[" + now.ToString("yyyy-MM-dd HH:mm:ss.fff") + "] " + diskMessage;
         if (_consoleMode)
         {
-            try { Console.WriteLine(line); } catch { }
+            try { Console.WriteLine(uiLine); } catch { }
         }
         lock (_logLock)
         {
-            _logHistory.Add(line);
+            _logHistory.Add(uiLine);
             if (_logHistory.Count > 300) _logHistory.RemoveAt(0);
+            AppendDiskLogLocked(diskLine);
         }
         if (_uiSync != null)
         {
@@ -1986,9 +2051,113 @@ public static class SayWarpTrayApp
             {
                 if (_logBox != null && !_logBox.IsDisposed)
                 {
-                    _logBox.AppendText((_logBox.TextLength > 0 ? Environment.NewLine : "") + line);
+                    _logBox.AppendText((_logBox.TextLength > 0 ? Environment.NewLine : "") + uiLine);
                 }
             }, null);
+        }
+    }
+
+    private static void AppendDiskLogLocked(string diskLine)
+    {
+        if (string.IsNullOrEmpty(_logPath)) return;
+        try
+        {
+            var fi = new FileInfo(_logPath);
+            if (fi.Exists && fi.Length > MaxLogFileBytes)
+            {
+                string backup = _logPath + ".old";
+                try
+                {
+                    if (File.Exists(backup)) File.Delete(backup);
+                    File.Move(_logPath, backup);
+                }
+                catch { }
+            }
+            File.AppendAllText(_logPath, diskLine + Environment.NewLine, new UTF8Encoding(false));
+        }
+        catch { }
+    }
+
+    private static string DescribeWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return "none";
+        string cls = GetWindowClassName(hwnd);
+        string proc = "unknown";
+        uint pid = 0;
+        try
+        {
+            GetWindowThreadProcessId(hwnd, out pid);
+            if (pid != 0)
+            {
+                using (var p = Process.GetProcessById((int)pid))
+                {
+                    proc = p.ProcessName;
+                }
+            }
+        }
+        catch { }
+        return proc + "(pid=" + pid + ",class=" + cls + ")";
+    }
+
+    private static string DescribeClipboardHolder()
+    {
+        try
+        {
+            IntPtr openWnd = GetOpenClipboardWindow();
+            if (openWnd != IntPtr.Zero) return "open=" + DescribeWindow(openWnd);
+            IntPtr ownerWnd = GetClipboardOwner();
+            if (ownerWnd != IntPtr.Zero) return "owner=" + DescribeWindow(ownerWnd);
+        }
+        catch { }
+        return "none";
+    }
+
+    private static bool TrySetClipboardTextWin32(string text, out int win32Err)
+    {
+        win32Err = 0;
+        if (!OpenClipboard(IntPtr.Zero))
+        {
+            win32Err = Marshal.GetLastWin32Error();
+            return false;
+        }
+        try
+        {
+            EmptyClipboard();
+            int byteLen = (text.Length + 1) * 2;
+            IntPtr hGlobal = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)byteLen);
+            if (hGlobal == IntPtr.Zero)
+            {
+                win32Err = Marshal.GetLastWin32Error();
+                return false;
+            }
+            IntPtr ptr = GlobalLock(hGlobal);
+            if (ptr == IntPtr.Zero)
+            {
+                win32Err = Marshal.GetLastWin32Error();
+                GlobalFree(hGlobal);
+                return false;
+            }
+            try
+            {
+                char[] chars = text.ToCharArray();
+                Marshal.Copy(chars, 0, ptr, chars.Length);
+                Marshal.WriteInt16(ptr, chars.Length * 2, 0);
+            }
+            finally
+            {
+                GlobalUnlock(hGlobal);
+            }
+            if (SetClipboardData(CF_UNICODETEXT, hGlobal) == IntPtr.Zero)
+            {
+                win32Err = Marshal.GetLastWin32Error();
+                GlobalFree(hGlobal);
+                return false;
+            }
+            return true;
+        }
+        finally
+        {
+            CloseClipboard();
         }
     }
 
@@ -2684,7 +2853,10 @@ public static class SayWarpTrayApp
                         }
 
                         var preview = text.Length > 36 ? text.Substring(0, 36) + "..." : text;
-                        Log("收到加密语音文本 (" + text.Length + "字): " + preview.Replace("\r", " ").Replace("\n", " "));
+                        Log(
+                            "收到加密语音文本 (" + text.Length + "字): " + preview.Replace("\r", " ").Replace("\n", " "),
+                            "收到加密语音文本 (" + text.Length + "字)"
+                        );
                         if (_uiSync != null)
                         {
                             _uiSync.Post(_ => StartTrayAnimation(false, 1100), null);
@@ -2699,7 +2871,16 @@ public static class SayWarpTrayApp
                             PressEnter = enter,
                             Done = (success, message) => { ok = success; err = message; wait.Set(); }
                         });
-                        wait.Wait(3000);
+                        bool completed = wait.Wait(5000);
+                        if (!completed)
+                        {
+                            ok = false;
+                            err = "粘贴超时(" + _pasteStage + ")";
+                        }
+                        if (!ok)
+                        {
+                            Log("[上屏失败] 原因=" + err + " | 前台=" + DescribeWindow(GetForegroundWindow()) + " | 剪贴板=" + DescribeClipboardHolder() + " | 字数=" + text.Length);
+                        }
 
                         if (_uiSync != null)
                         {
@@ -2756,6 +2937,7 @@ public static class SayWarpTrayApp
             {
                 Interlocked.Exchange(ref _ignoreInputUntilTicks, DateTime.UtcNow.AddMilliseconds(500).Ticks);
 
+                _pasteStage = "backup_clipboard";
                 string savedText = null;
                 bool hadText = false;
                 if (_cfg.restoreClipboard)
@@ -2771,29 +2953,64 @@ public static class SayWarpTrayApp
                     catch { }
                 }
 
+                _pasteStage = "set_clipboard";
                 bool setOk = false;
-                for (int i = 0; i < 6; i++)
+                int attempts = 0;
+                string clipMethod = "ole";
+                string lastClipErr = "";
+                for (int i = 0; i < 10; i++)
                 {
+                    attempts++;
                     try
                     {
                         Clipboard.SetText(job.Text, TextDataFormat.UnicodeText);
                         setOk = true;
                         break;
                     }
-                    catch { Thread.Sleep(25); }
+                    catch (Exception cex)
+                    {
+                        lastClipErr = cex.GetType().Name + ":" + cex.Message;
+                        Thread.Sleep(30);
+                    }
+                }
+                if (!setOk)
+                {
+                    clipMethod = "win32";
+                    for (int i = 0; i < 5; i++)
+                    {
+                        attempts++;
+                        int wErr;
+                        if (TrySetClipboardTextWin32(job.Text, out wErr))
+                        {
+                            setOk = true;
+                            break;
+                        }
+                        lastClipErr = "Win32OpenClipboard(" + wErr + ")";
+                        Thread.Sleep(30);
+                    }
                 }
 
                 if (!setOk)
                 {
+                    Log("[粘贴诊断] 剪贴板写入重试 " + attempts + " 次均失败: " + lastClipErr + " | 占用=" + DescribeClipboardHolder());
+                    _pasteStage = "idle";
                     job.Done(false, "剪贴板被占用");
                     continue;
                 }
+                if (attempts > 1)
+                {
+                    Log("[粘贴诊断] 剪贴板重试成功 (尝试=" + attempts + ", 方式=" + clipMethod + ")");
+                }
 
+                _pasteStage = "send_input";
                 Thread.Sleep(30);
+                IntPtr fgBefore = GetForegroundWindow();
                 uint sent = SendCtrlV(job.PressEnter);
                 if (sent == 0)
                 {
                     int code = Marshal.GetLastWin32Error();
+                    string hint = (code == 5) ? "，目标窗口可能是管理员权限(UIPI)" : "";
+                    Log("[粘贴诊断] SendInput 返回 0 (err=" + code + hint + ") | 前台=" + DescribeWindow(fgBefore));
                     job.Done(false, "SendInput 被拦截(" + code + ")");
                 }
                 else
@@ -2801,6 +3018,7 @@ public static class SayWarpTrayApp
                     job.Done(true, "ok");
                 }
 
+                _pasteStage = "restore_clipboard";
                 if (_cfg.restoreClipboard && hadText && savedText != null && savedText != job.Text)
                 {
                     Thread.Sleep(220);
@@ -2814,9 +3032,12 @@ public static class SayWarpTrayApp
                     }
                     catch { }
                 }
+                _pasteStage = "idle";
             }
             catch (Exception ex)
             {
+                _pasteStage = "idle";
+                Log("[粘贴诊断] PasteWorker 异常: " + ex.GetType().Name + ": " + ex.Message);
                 job.Done(false, ex.Message);
             }
         }

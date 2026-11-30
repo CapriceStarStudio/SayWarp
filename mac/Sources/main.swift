@@ -224,6 +224,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         ipItem.target = self
         menu.addItem(ipItem)
 
+        let openLogItem = NSMenuItem(title: "打开诊断日志 (SayWarp.log)", action: #selector(openLogFile), keyEquivalent: "")
+        openLogItem.target = self
+        menu.addItem(openLogItem)
+
         let openConfigItem = NSMenuItem(title: "打开配置文件 (config.json)", action: #selector(openConfigFile), keyEquivalent: "")
         openConfigItem.target = self
         menu.addItem(openConfigItem)
@@ -551,12 +555,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
 
     private func setupNetworking() {
         networkClient = NetworkClient(config: config)
+        WarpLog.write("SayWarp macOS 已启动 (v0.1.2, mode=\(config.mode.rawValue))")
         networkClient.onStateChanged = { [weak self] state in
             guard let self else { return }
             self.connectionState = state
             self.statusMenuItem.title = state.description
             self.applyConnectionHud()
             self.updateStatusIcon()
+            WarpLog.write("连接状态: \(state.description)")
 
             switch state {
             case .connected:
@@ -593,6 +599,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
                 self.hideHudVisually(after: 1.2)
                 self.stopSignalAnimation(after: 0.55)
             } else {
+                WarpLog.write("[发往 Windows 上屏失败] 原因=\(msg.isEmpty ? "unknown" : msg)")
                 self.showHudVisually()
                 self.updateHud(dotColor: .systemRed, title: "发送失败", badge: msg.isEmpty ? "请重试" : msg, autoResetToReady: true)
                 self.hideHudVisually(after: 2.5)
@@ -605,6 +612,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
             }
             self.startSignalAnimation(sending: false, holdSeconds: 1.15)
             let result = MacPasteHelper.pasteText(text, pressEnter: enter, restoreClipboard: self.config.restoreClipboard)
+            if !result.ok {
+                let frontApp = NSWorkspace.shared.frontmostApplication?.localizedName ?? "unknown"
+                WarpLog.write("[Mac 上屏失败] 原因=\(result.message) | 前台=\(frontApp) | 字数=\(text.count)")
+            }
             if self.config.showMirrorHud {
                 self.showMirrorHud(
                     text: text,
@@ -1173,6 +1184,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
                 updateStatusIcon()
             }
         }
+    }
+
+    @objc private func openLogFile() {
+        WarpLog.ensureExists()
+        NSWorkspace.shared.open(WarpLog.logURL)
     }
 
     @objc private func openConfigFile() {
