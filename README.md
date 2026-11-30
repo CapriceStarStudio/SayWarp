@@ -33,9 +33,13 @@
 
 前往 [GitHub Releases](https://github.com/CapriceStarStudio/SayWarp/releases) 下载对应平台安装包：
 
-- **macOS**：下载 `SayWarp-macOS-Universal.dmg`，双击将 `SayWarp.app` 拖入 `Applications`。
-  - 支持 **Apple Silicon (`arm64`)** 与 **Intel (`x86_64`)**，要求 **macOS 13.0+**。
-  - 开源未公证应用首次打开若提示安全拦截，右键 `SayWarp.app` 选择「打开」，或在终端执行一次 `xattr -cr /Applications/SayWarp.app`。
+- **macOS**（支持 **Apple Silicon `arm64`** 与 **Intel `x86_64`**，要求 **macOS 13.0+**）：
+  - **推荐 · 一行命令安装（免苹果未公证弹窗）**：
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/CapriceStarStudio/SayWarp/main/mac/install.sh | bash
+    ```
+  - **手动安装**：下载 `SayWarp-macOS-Universal.dmg`，双击将 `SayWarp.app` 拖入 `Applications`。
+    - 因开源项目未购买苹果开发者年费公证，首次双击若提示拦截，请先点弹窗中的 **完成（Done）** → 打开 **系统设置 → 隐私与安全性** 滑到底部点 **仍要打开（Open Anyway）**；或在终端执行一次 `xattr -cr /Applications/SayWarp.app`。
 - **Windows**：下载 `SayWarp-Windows.zip` 解压后直接双击 **`SayWarp.exe`**（免安装、无黑窗、内置 HiDPI 清单）。
   - 支持 **Windows 10 / 11 (`x64`)**（系统自带 `.NET Framework 4.8`，无需额外安装运行库）。
   - 开源未签名程序首次运行若弹出 Windows SmartScreen 蓝窗，点「**更多信息 → 仍要运行**」；防火墙提示请允许**专用网络**。

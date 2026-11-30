@@ -33,9 +33,13 @@ Keep your favorite voice dictation setup (a Bluetooth voice remote + [SayAll](ht
 
 Download installers from [GitHub Releases](https://github.com/CapriceStarStudio/SayWarp/releases):
 
-- **macOS (`SayWarp-macOS-Universal.dmg`)**: Drag `SayWarp.app` into `Applications`.
-  - Supports **Apple Silicon (`arm64`)** and **Intel (`x86_64`)**, **macOS 13.0+**.
-  - Unsigned open-source build: on first launch, right-click `SayWarp.app` → **Open**, or run `xattr -cr /Applications/SayWarp.app`.
+- **macOS** (**Apple Silicon `arm64`** & **Intel `x86_64`**, **macOS 13.0+**):
+  - **Recommended · One-line install (no Gatekeeper warning)**:
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/CapriceStarStudio/SayWarp/main/mac/install.sh | bash
+    ```
+  - **Manual DMG**: Download `SayWarp-macOS-Universal.dmg` and drag `SayWarp.app` into `Applications`.
+    - Because this free open-source build is not Apple-notarized, if macOS shows *"Not Opened"*, click **Done** → open **System Settings → Privacy & Security**, scroll to the bottom and click **Open Anyway** (or run `xattr -cr /Applications/SayWarp.app` once).
 - **Windows (`SayWarp-Windows.zip`)**: Extract and double-click **`SayWarp.exe`** (portable, no installer, HiDPI-aware).
   - Supports **Windows 10 / 11 (`x64`)** out of the box.
   - If SmartScreen says "Windows protected your PC", choose **More info → Run anyway**; allow **Private networks** if Windows Firewall prompts.
