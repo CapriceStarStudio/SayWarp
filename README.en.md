@@ -54,6 +54,12 @@ Download installers from [GitHub Releases](https://github.com/CapriceStarStudio/
 
 ## FAQ
 
+**Why do macOS Gatekeeper / Windows SmartScreen warn on first launch? Is it safe?**  
+This is standard for free open-source software that has not purchased commercial code-signing certificates (Apple notarization / Windows EV certificate), and does not indicate malware:
+- **Public, reproducible CI builds**: Every release binary is compiled directly from this repository's source code via our public [GitHub Actions workflow](.github/workflows/release.yml) with full build logs visible to anyone.
+- **100% open-source, zero third-party dependencies**: The entire codebase is compact and easy to audit — a single [`win/Program.cs`](win/Program.cs) on Windows and 8 native Swift files on macOS.
+- **Verify or build it yourself in seconds**: Prefer not to run prebuilt binaries? Inspect the source and build locally with built-in OS compilers (no IDE or external SDK required on Windows — just run `win\build.bat`).
+
 **Is SayWarp a speech recognition engine? Do I need virtual audio drivers or Docker?**  
 No. SayWarp bridges the transcribed text from whatever external voice IME you already use, keeping latency tiny and audio untouched.
 
@@ -64,7 +70,7 @@ Not at all — it is built specifically to pair with software/hardware KVMs.
 In `Mac → Win` mode, Mac only captures text inside its own invisible key window. Only when Mac acts as a receiver (`Win → Mac` or `Auto`) does macOS require Accessibility permission to simulate `Cmd+V`.
 
 **Does it support Mac ↔ Mac or multiple Windows machines?**  
-`v0.1.0` focuses on rock-solid `1 Mac ↔ 1 Windows` relaying. Peer-to-peer `Mac ↔ Mac` / `Win ↔ Win` (`v0.2.x`) and `1-to-N` multi-device focus routing (`v1.0.0`) are on the roadmap.
+`v0.1.x` focuses on rock-solid `1 Mac ↔ 1 Windows` relaying. Peer-to-peer `Mac ↔ Mac` / `Win ↔ Win` (`v0.2.x`) and `1-to-N` multi-device focus routing (`v1.0.0`) are on the roadmap.
 
 ## Build from Source
 
