@@ -17,7 +17,7 @@ flowchart LR
         ENC["AES-256-CBC + HMAC-SHA256\nEncrypt-then-MAC 加密长连接"]
     end
 
-    subgraph WIN["Windows 端 (PowerShell 5.1 + 内联 C# WinForms 托盘)"]
+    subgraph WIN["Windows 端 (C# WinForms 单文件 SayWarp.exe，.NET Framework 4.8)"]
         W_CRYPTO["SayWarpCryptoWin v2\n(.NET Cryptography)"]
         W_SRV["TCP Server & UDP Responder\n(私网 IP 白名单)"]
         W_FM["FocusMonitorLoop\n(GetCursorPos + Foreground)"]
@@ -43,6 +43,8 @@ SayWarp/
 │   └── icon.png                 # 外星喵脑电波天线原始高清图标
 ├── mac/
 │   ├── build.sh                 # Universal (arm64 + x86_64) 编译与 .icns 打包脚本
+│   ├── package_dmg.sh           # 打包 .dmg 与便携 .zip
+│   ├── install.sh               # 一行命令安装脚本（免 Gatekeeper 弹窗）
 │   ├── Resources/
 │   │   └── AppIcon.png          # macOS 圆角规范 1024x1024 图标资源
 │   └── Sources/
@@ -58,6 +60,7 @@ SayWarp/
 │   ├── Program.cs               # 完整 Windows 端 C# 源码（加密引擎 + 像素托盘 + 实时字幕 + 粘贴引擎）
 │   ├── app.manifest             # Windows HiDPI (PerMonitorV2) 清晰度清单
 │   ├── build.bat                # 调用系统自带 .NET 4.8 csc.exe 一键编译单文件 SayWarp.exe
+│   ├── installer.iss            # Inno Setup 6 安装向导脚本（生成 SayWarp-Windows-Setup.exe）
 │   ├── config.example.json      # 示例配置模板
 │   └── Resources/
 │       └── AppIcon.ico          # 7 档分辨率像素星空外星喵图标（自动嵌入 SayWarp.exe）

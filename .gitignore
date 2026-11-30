@@ -11,3 +11,11 @@ dist/
 win/config.json
 win/saywarp.log*
 *.log
+
+# 工作室内部资料（只在本地，不进公开仓库）
+Studio/
+AGENTS.md
+GEMINI.md
+_to_delete/
+.claude/worktrees/
+.worktrees/
