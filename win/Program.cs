@@ -10,12 +10,6 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
-
-[assembly: AssemblyTitle("SayWarp")]
-[assembly: AssemblyDescription("Cross-computer voice-text portal for Mac <-> Windows")]
-[assembly: AssemblyProduct("SayWarp")]
-[assembly: AssemblyVersion("0.1.0.0")]
-[assembly: AssemblyFileVersion("0.1.0.0")]
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -23,6 +17,12 @@ using System.Web.Script.Serialization;
 using System.Windows.Automation;
 using System.Windows.Forms;
 using Microsoft.Win32;
+
+[assembly: AssemblyTitle("SayWarp")]
+[assembly: AssemblyDescription("Cross-computer voice-text portal for Mac <-> Windows")]
+[assembly: AssemblyProduct("SayWarp")]
+[assembly: AssemblyVersion("0.1.0.0")]
+[assembly: AssemblyFileVersion("0.1.0.0")]
 
 public sealed class SayWarpCryptoWin
 {
