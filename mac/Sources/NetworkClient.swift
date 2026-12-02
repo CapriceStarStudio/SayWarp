@@ -40,7 +40,8 @@ final class NetworkClient {
     private var readBuffer = Data()
 
     var onStateChanged: ((ConnectionState) -> Void)?
-    var onConfigUpdatedByNetwork: ((WarpConfig) -> Void)?
+    var onPeerBound: ((String, String, String, UInt16, Data) -> WarpConfig?)?
+    var onPeerEndpointUpdated: ((String, String, String, UInt16) -> Void)?
     var onWindowsFocusActive: (() -> Void)?
     var onWindowsInputBlur: (() -> Void)?
     var onPasteResult: ((Bool, String) -> Void)?
@@ -393,15 +394,12 @@ final class NetworkClient {
                 return .failure("服务端身份校验失败")
             }
 
-            var updated = currentConfig()
-            let before = updated.primaryPeer
-            updated.updatePrimaryPeerEndpoint(deviceName: serverName, lastHost: targetHost, port: targetPort)
-            if updated.primaryPeer != before {
-                stateLock.lock()
-                _config = updated
-                stateLock.unlock()
+            let needsEndpointUpdate = (!serverName.isEmpty && boundPeer.deviceName != serverName)
+                || boundPeer.lastHost != targetHost
+                || boundPeer.port != targetPort
+            if needsEndpointUpdate {
                 DispatchQueue.main.async { [weak self] in
-                    self?.onConfigUpdatedByNetwork?(updated)
+                    self?.onPeerEndpointUpdated?(serverId, serverName, targetHost, targetPort)
                 }
             }
             return .success(crypto)
@@ -474,50 +472,69 @@ final class NetworkClient {
         }
 
         let bindServerName = (bindObj["device_name"] as? String) ?? serverName
-        var updated = currentConfig()
-        updated.bindPrimaryPeer(
-            deviceId: serverId,
-            deviceName: bindServerName,
-            lastHost: targetHost,
-            port: targetPort,
-            ltk: ltk
-        )
-        stateLock.lock()
-        _config = updated
-        _discoveredHost = DiscoveredHost(host: targetHost, port: targetPort, deviceId: serverId)
-        stateLock.unlock()
-
-        DispatchQueue.main.async { [weak self] in
-            self?.onConfigUpdatedByNetwork?(updated)
-        }
 
         let ackDict: [String: Any] = [
             "type": "pair_bind_ack",
-            "client_id": updated.deviceId,
+            "client_id": cfg.deviceId,
             "device_name": WarpConfig.localDeviceName()
         ]
-        if let ackPlain = try? JSONSerialization.data(withJSONObject: ackDict),
-           let ackEnv = try? crypto.seal(plaintext: ackPlain, direction: WarpCrypto.dirMacToWin) {
-            _ = writeRawJSON(fd: fd, dict: ackEnv)
+        guard let ackPlain = try? JSONSerialization.data(withJSONObject: ackDict),
+              let ackEnv = try? crypto.seal(plaintext: ackPlain, direction: WarpCrypto.dirMacToWin),
+              writeRawJSON(fd: fd, dict: ackEnv) else {
+            return .failure("发送配对绑定确认失败")
         }
+
+        // 等待 Windows 端持久化保存成功并返回 pair_done 后，再保存钥匙串并清空配对码（读超时 5 秒）
+        guard let doneLine = readSingleLine(fd: fd, timeoutSeconds: 5.0),
+              let doneEnv = try? JSONSerialization.jsonObject(with: doneLine) as? [String: Any],
+              let donePlain = try? crypto.open(envelope: doneEnv, expectedDirection: WarpCrypto.dirWinToMac),
+              let doneObj = try? JSONSerialization.jsonObject(with: donePlain) as? [String: Any],
+              (doneObj["type"] as? String) == "pair_done",
+              let doneServerId = doneObj["server_id"] as? String,
+              doneServerId == serverId else {
+            WarpLog.write("等待 Windows 配对完成确认 (pair_done) 失败或超时，保留配对码以便重试")
+            return .failure("等待 Windows 配对确认超时，请重试")
+        }
+
+        let boundConfig: WarpConfig? = DispatchQueue.main.sync { [weak self] in
+            self?.onPeerBound?(serverId, bindServerName, targetHost, targetPort, ltk)
+        }
+        guard let boundConfig else {
+            return .failure("保存设备绑定配置失败")
+        }
+
+        stateLock.lock()
+        _config = boundConfig
+        _discoveredHost = DiscoveredHost(host: targetHost, port: targetPort, deviceId: serverId)
+        stateLock.unlock()
 
         WarpLog.write("已完成与 Windows (\(targetHost)) 的长期密钥绑定，正在切换至绑定连接")
         return .pairedNeedsReconnect
     }
 
-    private func readSingleLine(fd: Int32) -> Data? {
+    private func readSingleLine(fd: Int32, timeoutSeconds: TimeInterval? = nil) -> Data? {
         let newline = UInt8(ascii: "\n")
         var chunk = [UInt8](repeating: 0, count: 2048)
+        let deadline = timeoutSeconds.map { Date().addingTimeInterval($0) }
         while isRunning() {
             if let idx = readBuffer.firstIndex(of: newline) {
                 let line = readBuffer.subdata(in: 0..<idx)
                 readBuffer.removeSubrange(0...idx)
                 if !line.isEmpty { return line }
             }
+            if let deadline {
+                let remaining = deadline.timeIntervalSinceNow
+                if remaining <= 0 { return nil }
+                let remainUs = max(10_000, Int(remaining * 1_000_000))
+                var tv = timeval(tv_sec: remainUs / 1_000_000, tv_usec: __darwin_suseconds_t(remainUs % 1_000_000))
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            }
             let n = recv(fd, &chunk, chunk.count, 0)
             if n > 0 {
                 readBuffer.append(chunk, count: n)
                 if readBuffer.count > 65_536 { return nil }
+            } else if n < 0 && errno == EINTR {
+                continue
             } else {
                 return nil
             }

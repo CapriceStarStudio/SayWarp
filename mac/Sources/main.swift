@@ -589,11 +589,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
                 break
             }
         }
-        networkClient.onConfigUpdatedByNetwork = { [weak self] updatedConfig in
-            guard let self else { return }
-            self.config = updatedConfig
-            self.allowRemoteEnterMenuItem?.state = updatedConfig.allowRemoteEnter ? .on : .off
+        networkClient.onPeerBound = { [weak self] deviceId, deviceName, host, port, ltk in
+            guard let self else { return nil }
+            self.config.bindPrimaryPeer(
+                deviceId: deviceId,
+                deviceName: deviceName,
+                lastHost: host,
+                port: port,
+                ltk: ltk
+            )
             self.updateStatusIcon()
+            return self.config
+        }
+        networkClient.onPeerEndpointUpdated = { [weak self] deviceId, deviceName, host, port in
+            guard let self, self.config.primaryPeer?.deviceId == deviceId else { return }
+            let before = self.config.primaryPeer
+            self.config.updatePrimaryPeerEndpoint(deviceName: deviceName, lastHost: host, port: port)
+            if self.config.primaryPeer != before {
+                self.networkClient.updateConfig(self.config, reconnect: false)
+                self.updateStatusIcon()
+            }
         }
         networkClient.onWindowsFocusActive = { [weak self] in
             guard let self else { return }

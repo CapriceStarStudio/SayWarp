@@ -1107,7 +1107,7 @@ public static class SayWarpTrayApp
         }
     }
 
-    private static void SaveConfig()
+    private static bool SaveConfig()
     {
         try
         {
@@ -1150,10 +1150,12 @@ public static class SayWarpTrayApp
                 sb.AppendLine("}");
                 File.WriteAllText(_configPath, sb.ToString(), new UTF8Encoding(false));
             }
+            return true;
         }
         catch (Exception ex)
         {
             Log("保存配置失败: " + ex.Message);
+            return false;
         }
     }
 
@@ -3250,6 +3252,7 @@ public static class SayWarpTrayApp
                         return;
                     }
 
+                    bool saved = false;
                     lock (_configLock)
                     {
                         if (!_pairingMode)
@@ -3257,6 +3260,7 @@ public static class SayWarpTrayApp
                             Log("配对状态已被并发修改，中止绑定: " + peerIp);
                             return;
                         }
+                        var prevPeers = new List<PeerBinding>(_cfg.peers);
                         _cfg.peers.Clear();
                         _cfg.peers.Add(new PeerBinding
                         {
@@ -3264,9 +3268,30 @@ public static class SayWarpTrayApp
                             deviceName = ackName,
                             ltkProtected = protectedLtk
                         });
-                        _pairingMode = false;
+                        if (SaveConfig())
+                        {
+                            _pairingMode = false;
+                            saved = true;
+                        }
+                        else
+                        {
+                            _cfg.peers = prevPeers;
+                        }
                     }
-                    SaveConfig();
+                    if (!saved)
+                    {
+                        Log("保存绑定配置失败，未退出配对模式，配对中止: " + peerIp);
+                        return;
+                    }
+
+                    var donePayload = new Dictionary<string, object>
+                    {
+                        { "type", "pair_done" },
+                        { "server_id", myDeviceId }
+                    };
+                    byte[] donePlain = Encoding.UTF8.GetBytes(ser.Serialize(donePayload));
+                    var doneEnv = crypto.Seal(donePlain, SayWarpCryptoWin.DirWinToMac);
+                    writer.WriteLine(ser.Serialize(doneEnv));
 
                     if (_uiSync != null)
                     {

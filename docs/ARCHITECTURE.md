@@ -122,9 +122,12 @@ sequenceDiagram
     W->>M: {"type":"auth_ok","proof":"<b64 serverProof>"}
     Note over M: 常量时间校验 serverProof
     W->>M: [加密帧] {"type":"pair_bind","ltk":"<b64 32B>","server_id":...,"device_name":...}
-    Note over M: 保存 ltk (Keychain) 与 peers[0]，清空配对码
+    Note over M: 校验 server_id，仅在内存中暂存 ltk（暂不写盘、不清空配对码）
     M->>W: [加密帧] {"type":"pair_bind_ack","client_id":...,"device_name":...}
-    Note over W: DPAPI 加密保存 ltk 与 client_id，退出配对模式并关闭当前配对连接
+    Note over W: DPAPI 加密保存 ltk 与 client_id（SaveConfig），退出配对模式<br/>（保存前任一步失败则直接断开，不发 pair_done）
+    W->>M: [加密帧] {"type":"pair_done","server_id":...}
+    Note over W: 关闭当前配对连接
+    Note over M: 5 秒内收到合法 pair_done 且 server_id 一致，才写入 Keychain 与 peers[0] 并清空配对码，<br/>随后重连进入 bind 模式；超时/断开/校验失败则丢弃内存 ltk、保留配对码自动重试
 ```
 
 4. **日常绑定重连（`mode = "bind"`）**：

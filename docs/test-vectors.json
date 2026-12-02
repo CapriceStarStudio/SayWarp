@@ -200,6 +200,17 @@
         "plaintext_utf8": "{\"type\":\"pair_bind_ack\",\"client_id\":\"ffeeddccbbaa99887766554433221100\",\"device_name\":\"Jack-MacBook-Pro\"}",
         "expected_ct_b64": "JNs51ox131YDVWpcABiobONUGqFqXB85tT86DhS9yeM3aDdWHVlbylcjbBabg8tVb+FG+p8H3b4p38ItzqQHU9zVNF7/249YQnRRQ2Ff7ord67DYmkFEH+uHs+IjhJSkpTYH9M7CVlBkkIRXPAvL3Q==",
         "expected_mac_b64": "77FTPyTZrACpZGr7eFKixUTm3WO++PGwoFmYeX7t2ck="
+      },
+      {
+        "name": "v3_frame_pair_done_win_to_mac",
+        "enc_key_b64": "ZwLBAn0CSlLi1Jb/OrWrhW/r4SzJSTkMpyAt6bqy7YE=",
+        "mac_key_b64": "XaRwSpYlX5hkxwU/5+49TeI0FdCX1SQZGXr3NuolmNo=",
+        "direction": 2,
+        "seq": 2,
+        "iv_b64": "cHFyc3R1dnd4eXp7fH1+fw==",
+        "plaintext_utf8": "{\"type\":\"pair_done\",\"server_id\":\"00112233445566778899aabbccddeeff\"}",
+        "expected_ct_b64": "0kmrZD8Z6d82d6dl9VaJm4NR3vKWjfpQLnyyXcGX/JQZW/bCGUJz2+WMRst68rAHEHvGjl2r9ZrXtdDvi73kWCg9+B7A3PS7n2v7gENuMS0=",
+        "expected_mac_b64": "1oRGEmeOy4N5Q/Y8+MleQGC/hBDKKgjBTX5OwyBQYME="
       }
     ],
     "frame_rejects": [
@@ -232,9 +243,9 @@
         ],
         "frame": {
           "s": 1,
-          "iv": "UFFSU1RVVldYWVpbXF1eXw==",
-          "ct": "JNs51ox131YDVWpcABiobONUGqFqXB85tT86DhS9yeM3aDdWHVlbylcjbBabg8tVb+FG+p8H3b4p38ItzqQHU9zVNF7/249YQnRRQ2Ff7ord67DYmkFEH+uHs+IjhJSkpTYH9M7CVlBkkIRXPAvL3Q==",
-          "mac": "77FTPyTZrACpZGr7eFKixUTm3WO++PGwoFmYeX7t2ck="
+          "iv": "gIGCg4SFhoeIiYqLjI2Ojw==",
+          "ct": "ErjtLAQGMfXyDRhxr7UK98T3TqRs1u6UsHshn5hAvigcL8sRh2gnK8mabFxTPK/SXwfZ0uool0nKFa24gEKb8g==",
+          "mac": "VGcGw1MGwj76Uqkq7xoC3yrfKafqEnGOV7hjN9or4Jg="
         },
         "expected_error": "replay_detected"
       }
