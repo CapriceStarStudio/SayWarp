@@ -16,16 +16,22 @@ enum SayWarpSelfTest {
         let fileURL = URL(fileURLWithPath: vectorPath)
         guard let rawData = try? Data(contentsOf: fileURL),
               let root = (try? JSONSerialization.jsonObject(with: rawData, options: [])) as? [String: Any],
-              let v2 = root["v2"] as? [String: Any] else {
-            fputs("[FAIL] 无法读取或解析测试向量文件: \(vectorPath)\n", stderr)
+              let v2 = root["v2"] as? [String: Any],
+              let v3 = root["v3"] as? [String: Any] else {
+            fputs("[FAIL] 无法读取或解析测试向量文件 (缺少 v2/v3): \(vectorPath)\n", stderr)
             exit(1)
         }
 
         runNormalizeCodeTests(v2["normalize_code"] as? [[String: Any]])
-        runMasterKeyTests(v2["master_key"] as? [[String: Any]])
-        runSessionDeriveTests(v2["session_derive"] as? [[String: Any]])
-        runFrameTests(v2["frames"] as? [[String: Any]])
-        runFrameRejectTests(v2["frame_rejects"] as? [[String: Any]])
+        runMasterKeyTests(prefix: "v2/master_key", items: v2["master_key"] as? [[String: Any]], isV3Pair: false)
+        runSessionDeriveTests(prefix: "v2/session_derive", items: v2["session_derive"] as? [[String: Any]], isV3: false)
+        runFrameTests(prefix: "v2/frames", items: v2["frames"] as? [[String: Any]])
+        runFrameRejectTests(prefix: "v2/frame_rejects", items: v2["frame_rejects"] as? [[String: Any]])
+
+        runMasterKeyTests(prefix: "v3/pair_master_key", items: v3["pair_master_key"] as? [[String: Any]], isV3Pair: true)
+        runSessionDeriveTests(prefix: "v3/session_derive", items: v3["session_derive"] as? [[String: Any]], isV3: true)
+        runFrameTests(prefix: "v3/frames", items: v3["frames"] as? [[String: Any]])
+        runFrameRejectTests(prefix: "v3/frame_rejects", items: v3["frame_rejects"] as? [[String: Any]])
 
         print("Summary: \(passedCount)/\(totalCount) passed")
         if totalCount == 0 || passedCount != totalCount {
@@ -67,20 +73,23 @@ enum SayWarpSelfTest {
         }
     }
 
-    private static func runMasterKeyTests(_ items: [[String: Any]]?) {
+    private static func runMasterKeyTests(prefix: String, items: [[String: Any]]?, isV3Pair: Bool) {
         guard let items = items, !items.isEmpty else {
-            record("v2/master_key", passed: false, detail: "missing or empty section")
+            record(prefix, passed: false, detail: "missing or empty section")
             return
         }
         for item in items {
             let name = (item["name"] as? String) ?? "(unnamed)"
-            let label = "v2/master_key/\(name)"
+            let label = "\(prefix)/\(name)"
             guard let code = item["pairing_code"] as? String,
                   let expectedB64 = item["expected_master_key_b64"] as? String else {
                 record(label, passed: false, detail: "missing fields")
                 continue
             }
-            let actualB64 = WarpCrypto.deriveMasterKey(pairingCode: code).base64EncodedString()
+            let actual = isV3Pair
+                ? WarpCrypto.deriveMasterKeyV3Pair(pairingCode: code)
+                : WarpCrypto.deriveMasterKey(pairingCode: code)
+            let actualB64 = actual.base64EncodedString()
             if actualB64 == expectedB64 {
                 record(label, passed: true)
             } else {
@@ -89,14 +98,14 @@ enum SayWarpSelfTest {
         }
     }
 
-    private static func runSessionDeriveTests(_ items: [[String: Any]]?) {
+    private static func runSessionDeriveTests(prefix: String, items: [[String: Any]]?, isV3: Bool) {
         guard let items = items, !items.isEmpty else {
-            record("v2/session_derive", passed: false, detail: "missing or empty section")
+            record(prefix, passed: false, detail: "missing or empty section")
             return
         }
         for item in items {
             let name = (item["name"] as? String) ?? "(unnamed)"
-            let label = "v2/session_derive/\(name)"
+            let label = "\(prefix)/\(name)"
             guard let mkB64 = item["master_key_b64"] as? String,
                   let snB64 = item["server_nonce_b64"] as? String,
                   let cnB64 = item["client_nonce_b64"] as? String,
@@ -112,7 +121,9 @@ enum SayWarpSelfTest {
                 continue
             }
 
-            let d = WarpCrypto.deriveSessionDetails(masterKey: mk, serverNonce: sn, clientNonce: cn)
+            let d = isV3
+                ? WarpCrypto.deriveSessionDetailsV3(masterKey: mk, serverNonce: sn, clientNonce: cn)
+                : WarpCrypto.deriveSessionDetails(masterKey: mk, serverNonce: sn, clientNonce: cn)
             var mismatches: [String] = []
             if d.sessionSeed.base64EncodedString() != expSeed {
                 mismatches.append("seed")
@@ -138,14 +149,14 @@ enum SayWarpSelfTest {
         }
     }
 
-    private static func runFrameTests(_ items: [[String: Any]]?) {
+    private static func runFrameTests(prefix: String, items: [[String: Any]]?) {
         guard let items = items, !items.isEmpty else {
-            record("v2/frames", passed: false, detail: "missing or empty section")
+            record(prefix, passed: false, detail: "missing or empty section")
             return
         }
         for item in items {
             let name = (item["name"] as? String) ?? "(unnamed)"
-            let label = "v2/frames/\(name)"
+            let label = "\(prefix)/\(name)"
             guard let encB64 = item["enc_key_b64"] as? String,
                   let macB64 = item["mac_key_b64"] as? String,
                   let dirNum = item["direction"] as? NSNumber,
@@ -207,14 +218,14 @@ enum SayWarpSelfTest {
         }
     }
 
-    private static func runFrameRejectTests(_ items: [[String: Any]]?) {
+    private static func runFrameRejectTests(prefix: String, items: [[String: Any]]?) {
         guard let items = items, !items.isEmpty else {
-            record("v2/frame_rejects", passed: false, detail: "missing or empty section")
+            record(prefix, passed: false, detail: "missing or empty section")
             return
         }
         for item in items {
             let name = (item["name"] as? String) ?? "(unnamed)"
-            let label = "v2/frame_rejects/\(name)"
+            let label = "\(prefix)/\(name)"
             guard let encB64 = item["enc_key_b64"] as? String,
                   let macB64 = item["mac_key_b64"] as? String,
                   let dirNum = item["direction"] as? NSNumber,

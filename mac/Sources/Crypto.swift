@@ -2,9 +2,9 @@ import Foundation
 import CommonCrypto
 import Security
 
-/// SayWarp v2 零三方依赖端到端加密通道：
-/// - 密钥派生：PBKDF2-HMAC-SHA256 (10,000 轮) 从随机配对码派生主密钥
-/// - 鉴权：双向挑战-响应（配对码永不明文上网）
+/// SayWarp v3 零三方依赖端到端加密通道：
+/// - 密钥派生：配对阶段 PBKDF2-HMAC-SHA256 (200,000 轮)；绑定后直接使用 256 位随机长期密钥 (LTK)
+/// - 鉴权：双向挑战-响应（配对码与 LTK 永不明文上网）
 /// - 传输：每会话独立 AES-256-CBC (PKCS7) + HMAC-SHA256 (Encrypt-then-MAC) + 严格单调序号防重放
 enum CryptoError: Error {
     case randomFailed
@@ -41,6 +41,14 @@ final class WarpCrypto {
         return Data(bytes)
     }
 
+    /// 生成 16 字节随机设备 ID（32 位小写十六进制，不含分隔符，可用于 UDP 发现与握手标识）
+    static func generateDeviceId() -> String {
+        if let bytes = try? randomBytes(16) {
+            return bytes.map { String(format: "%02x", $0) }.joined()
+        }
+        return UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    }
+
     static func hmacSHA256(key: Data, data: Data) -> Data {
         var out = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
         key.withUnsafeBytes { keyPtr in
@@ -56,25 +64,61 @@ final class WarpCrypto {
         return Data(out)
     }
 
-    /// 标准 PBKDF2-HMAC-SHA256 单块 32 字节（10,000 轮），与 Windows C# / Python stdlib 逐字节一致
-    static func deriveMasterKey(pairingCode: String) -> Data {
+    private static func derivePbkdf2Sha256(pairingCode: String, saltText: String, iterations: UInt32) -> Data {
         let normalized = normalizeCode(pairingCode)
-        let keyData = Data(normalized.utf8)
-        var saltBlock = Data("SayWarp-v2-Salt".utf8)
-        saltBlock.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
+        let passwordBytes = Array(normalized.utf8)
+        let saltBytes = Array(saltText.utf8)
+        var derived = [UInt8](repeating: 0, count: 32)
 
+        let rc = passwordBytes.withUnsafeBytes { pwdRaw in
+            saltBytes.withUnsafeBytes { saltRaw in
+                let pwdPtr = pwdRaw.bindMemory(to: Int8.self).baseAddress
+                let saltPtr = saltRaw.bindMemory(to: UInt8.self).baseAddress
+                return CCKeyDerivationPBKDF(
+                    CCPBKDFAlgorithm(kCCPBKDF2),
+                    pwdPtr,
+                    passwordBytes.count,
+                    saltPtr,
+                    saltBytes.count,
+                    CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
+                    iterations,
+                    &derived,
+                    derived.count
+                )
+            }
+        }
+        if rc == kCCSuccess {
+            return Data(derived)
+        }
+
+        // 回退路径：手写单块 PBKDF2-HMAC-SHA256
+        let keyData = Data(passwordBytes)
+        var saltBlock = Data(saltBytes)
+        saltBlock.append(contentsOf: [0x00, 0x00, 0x00, 0x01])
         var u = hmacSHA256(key: keyData, data: saltBlock)
         var result = [UInt8](u)
-        for _ in 2...10_000 {
-            u = hmacSHA256(key: keyData, data: u)
-            u.withUnsafeBytes { ptr in
-                let bytes = ptr.bindMemory(to: UInt8.self)
-                for i in 0..<result.count {
-                    result[i] ^= bytes[i]
+        if iterations >= 2 {
+            for _ in 2...iterations {
+                u = hmacSHA256(key: keyData, data: u)
+                u.withUnsafeBytes { ptr in
+                    let bytes = ptr.bindMemory(to: UInt8.self)
+                    for i in 0..<result.count {
+                        result[i] ^= bytes[i]
+                    }
                 }
             }
         }
         return Data(result)
+    }
+
+    /// v2 标准 PBKDF2-HMAC-SHA256 单块 32 字节（10,000 轮），供 v2 向量自检使用
+    static func deriveMasterKey(pairingCode: String) -> Data {
+        derivePbkdf2Sha256(pairingCode: pairingCode, saltText: "SayWarp-v2-Salt", iterations: 10_000)
+    }
+
+    /// v3 配对阶段 PBKDF2-HMAC-SHA256 单块 32 字节（200,000 轮）
+    static func deriveMasterKeyV3Pair(pairingCode: String) -> Data {
+        derivePbkdf2Sha256(pairingCode: pairingCode, saltText: "SayWarp-v3-Pair", iterations: 200_000)
     }
 
     struct SessionDerivation {
@@ -86,20 +130,25 @@ final class WarpCrypto {
         let expectedServerProof: Data
     }
 
-    static func deriveSessionDetails(masterKey: Data, serverNonce: Data, clientNonce: Data) -> SessionDerivation {
+    private static func deriveSessionWithVersion(
+        masterKey: Data,
+        serverNonce: Data,
+        clientNonce: Data,
+        versionSuffix: String
+    ) -> SessionDerivation {
         var combined = Data()
         combined.append(serverNonce)
         combined.append(clientNonce)
 
         let sessionSeed = hmacSHA256(key: masterKey, data: combined)
-        let encKey = hmacSHA256(key: sessionSeed, data: Data("saywarp-enc-v2".utf8))
-        let macKey = hmacSHA256(key: sessionSeed, data: Data("saywarp-mac-v2".utf8))
+        let encKey = hmacSHA256(key: sessionSeed, data: Data("saywarp-enc-\(versionSuffix)".utf8))
+        let macKey = hmacSHA256(key: sessionSeed, data: Data("saywarp-mac-\(versionSuffix)".utf8))
 
-        var clientAuthInput = Data("client-auth-v2".utf8)
+        var clientAuthInput = Data("client-auth-\(versionSuffix)".utf8)
         clientAuthInput.append(combined)
         let clientProof = hmacSHA256(key: macKey, data: clientAuthInput)
 
-        var serverAuthInput = Data("server-auth-v2".utf8)
+        var serverAuthInput = Data("server-auth-\(versionSuffix)".utf8)
         serverAuthInput.append(combined)
         let expectedServerProof = hmacSHA256(key: macKey, data: serverAuthInput)
 
@@ -113,8 +162,21 @@ final class WarpCrypto {
         )
     }
 
+    static func deriveSessionDetails(masterKey: Data, serverNonce: Data, clientNonce: Data) -> SessionDerivation {
+        deriveSessionWithVersion(masterKey: masterKey, serverNonce: serverNonce, clientNonce: clientNonce, versionSuffix: "v2")
+    }
+
     static func deriveSession(masterKey: Data, serverNonce: Data, clientNonce: Data) -> (crypto: WarpCrypto, clientProof: Data, expectedServerProof: Data) {
         let d = deriveSessionDetails(masterKey: masterKey, serverNonce: serverNonce, clientNonce: clientNonce)
+        return (d.crypto, d.clientProof, d.expectedServerProof)
+    }
+
+    static func deriveSessionDetailsV3(masterKey: Data, serverNonce: Data, clientNonce: Data) -> SessionDerivation {
+        deriveSessionWithVersion(masterKey: masterKey, serverNonce: serverNonce, clientNonce: clientNonce, versionSuffix: "v3")
+    }
+
+    static func deriveSessionV3(masterKey: Data, serverNonce: Data, clientNonce: Data) -> (crypto: WarpCrypto, clientProof: Data, expectedServerProof: Data) {
+        let d = deriveSessionDetailsV3(masterKey: masterKey, serverNonce: serverNonce, clientNonce: clientNonce)
         return (d.crypto, d.clientProof, d.expectedServerProof)
     }
 

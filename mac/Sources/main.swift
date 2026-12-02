@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
     private var alwaysShowHudMenuItem: NSMenuItem!
     private var mirrorHudMenuItem: NSMenuItem!
     private var enterMenuItem: NSMenuItem!
+    private var allowRemoteEnterMenuItem: NSMenuItem!
     private var launchAtLoginMenuItem: NSMenuItem!
     private var debounceItems: [Int: NSMenuItem] = [:]
 
@@ -80,7 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         setupFocusMonitor()
         setupWakeNotifications()
 
-        if WarpCrypto.normalizeCode(config.pairingCode).isEmpty {
+        if config.primaryPeer == nil && WarpCrypto.normalizeCode(config.pairingCode).isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 self?.promptSettings(isFirstSetup: true)
             }
@@ -183,6 +184,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         enterMenuItem.state = config.pressEnterAfterPaste ? .on : .off
         menu.addItem(enterMenuItem)
 
+        allowRemoteEnterMenuItem = NSMenuItem(title: "允许对端在粘贴后按回车", action: #selector(toggleAllowRemoteEnter), keyEquivalent: "")
+        allowRemoteEnterMenuItem.target = self
+        allowRemoteEnterMenuItem.state = config.allowRemoteEnter ? .on : .off
+        menu.addItem(allowRemoteEnterMenuItem)
+
         let debounceRoot = NSMenuItem(title: "发送防抖速度", action: nil, keyEquivalent: "")
         let debounceSub = NSMenu()
         let presets: [(Int, String)] = [
@@ -223,6 +229,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         let ipItem = NSMenuItem(title: "配对码与角色设置...", action: #selector(openSettingsDialog), keyEquivalent: "")
         ipItem.target = self
         menu.addItem(ipItem)
+
+        let unbindItem = NSMenuItem(title: "解除绑定 / 重新配对...", action: #selector(unbindAndRepair), keyEquivalent: "")
+        unbindItem.target = self
+        menu.addItem(unbindItem)
 
         let openLogItem = NSMenuItem(title: "打开诊断日志 (SayWarp.log)", action: #selector(openLogFile), keyEquivalent: "")
         openLogItem.target = self
@@ -568,9 +578,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
             case .connected:
                 self.promptedInvalidCode = nil
             case .authFailed(let msg):
-                let curCode = WarpCrypto.normalizeCode(self.config.pairingCode)
-                if self.promptedInvalidCode != curCode && !self.isSettingsModalOpen {
-                    self.promptedInvalidCode = curCode
+                let retryKey = "\(self.config.primaryPeer?.deviceId ?? "")|\(WarpCrypto.normalizeCode(self.config.pairingCode))|\(msg)"
+                if self.promptedInvalidCode != retryKey && !self.isSettingsModalOpen {
+                    self.promptedInvalidCode = retryKey
                     DispatchQueue.main.async { [weak self] in
                         self?.promptSettings(isFirstSetup: false, authFailureHint: msg)
                     }
@@ -578,6 +588,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
             default:
                 break
             }
+        }
+        networkClient.onConfigUpdatedByNetwork = { [weak self] updatedConfig in
+            guard let self else { return }
+            self.config = updatedConfig
+            self.allowRemoteEnterMenuItem?.state = updatedConfig.allowRemoteEnter ? .on : .off
+            self.updateStatusIcon()
         }
         networkClient.onWindowsFocusActive = { [weak self] in
             guard let self else { return }
@@ -611,7 +627,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
                 return (false, "Mac 端已暂停")
             }
             self.startSignalAnimation(sending: false, holdSeconds: 1.15)
-            let result = MacPasteHelper.pasteText(text, pressEnter: enter, restoreClipboard: self.config.restoreClipboard)
+            let effectiveEnter = enter && self.config.allowRemoteEnter
+            let result = MacPasteHelper.pasteText(text, pressEnter: effectiveEnter, restoreClipboard: self.config.restoreClipboard)
             if !result.ok {
                 let frontApp = NSWorkspace.shared.frontmostApplication?.localizedName ?? "unknown"
                 WarpLog.write("[Mac 上屏失败] 原因=\(result.message) | 前台=\(frontApp) | 字数=\(text.count)")
@@ -1081,6 +1098,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         config.save()
     }
 
+    @objc private func toggleAllowRemoteEnter() {
+        config.allowRemoteEnter.toggle()
+        allowRemoteEnterMenuItem.state = config.allowRemoteEnter ? .on : .off
+        config.save()
+        WarpLog.write("允许对端在粘贴后按回车: \(config.allowRemoteEnter ? "开启" : "关闭")")
+    }
+
     @objc private func toggleLaunchAtLogin() {
         let next = !LaunchAtLogin.isEnabled
         if LaunchAtLogin.setEnabled(next) {
@@ -1101,6 +1125,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         promptSettings(isFirstSetup: false, authFailureHint: nil)
     }
 
+    @objc private func unbindAndRepair() {
+        NSApp.activate(ignoringOtherApps: true)
+        let confirm = NSAlert()
+        confirm.messageText = "解除当前设备绑定并重新配对？"
+        confirm.informativeText = "将清除已保存的长期加密密钥；随后需要输入 Windows 端显示的最新 8 位配对码完成一次性配对。"
+        confirm.addButton(withTitle: "解除绑定")
+        confirm.addButton(withTitle: "取消")
+        guard confirm.runModal() == .alertFirstButtonReturn else { return }
+
+        promptedInvalidCode = nil
+        config.clearPrimaryPeer()
+        config.pairingCode = ""
+        config.save()
+        networkClient.updateConfig(config, reconnect: true)
+        WarpLog.write("已手动解除对端设备绑定，等待重新配对")
+        promptSettings(isFirstSetup: false, authFailureHint: nil)
+    }
+
     private func promptSettings(isFirstSetup: Bool, authFailureHint: String? = nil) {
         guard !isSettingsModalOpen else { return }
         isSettingsModalOpen = true
@@ -1108,12 +1150,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
 
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
+        let boundPeer = config.primaryPeer
         if let hint = authFailureHint {
-            alert.messageText = "检测到旧配对码已失效，请重新配对"
-            alert.informativeText = "与 Windows 端握手被拒绝（\(hint)）。可能是 Windows 端重装后生成了新配对码，请复制 Windows 托盘/卡片中显示的最新 8 位配对码粘贴到下方："
+            alert.messageText = "配对连接失败，请重新配对"
+            alert.informativeText = "与 Windows 端握手被拒绝（\(hint)）。若 Windows 端已点重新配对或重装，请复制 Windows 托盘/卡片中显示的最新 8 位配对码粘贴到下方："
         } else if isFirstSetup {
             alert.messageText = "欢迎使用 SayWarp · 首次配对与角色设置"
-            alert.informativeText = "1. 粘贴 Windows 端显示的 8 位随机配对码；\n2. 选择平时哪台电脑负责说话输出（保存后双端自动同步，之后随时可在菜单栏一键切换）。"
+            alert.informativeText = "1. 粘贴 Windows 端显示的 8 位随机配对码（仅首次配对使用一次）；\n2. 选择平时哪台电脑负责说话输出（保存后双端自动同步，之后随时可在菜单栏一键切换）。"
+        } else if let peer = boundPeer {
+            let label = peer.deviceName.isEmpty ? peer.lastHost : "\(peer.deviceName) (\(peer.lastHost))"
+            alert.messageText = "SayWarp 配对码与角色设置"
+            alert.informativeText = "当前已绑定 Windows: \(label)。如需更换绑定设备或重新配对，请在下方填入新配对码；否则留空即可只更新角色与网络设置。"
         } else {
             alert.messageText = "SayWarp 配对码与角色设置"
             alert.informativeText = "1. 粘贴 Windows 托盘里的 8 位随机配对码；\n2. 选择平时哪台电脑负责说话输出（保存后双端自动同步，之后随时可在菜单栏一键切换）。"
@@ -1131,10 +1178,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
             return lbl
         }
 
-        let codeLabel = makeLabel("8 位随机配对码（Windows 托盘右键复制）", y: 140)
+        let codeLabel = makeLabel(
+            boundPeer == nil ? "8 位随机配对码（Windows 托盘右键复制）" : "新配对码（已绑定设备，留空则保持当前绑定）",
+            y: 140
+        )
         let codeField = NSTextField(string: config.pairingCode)
         codeField.frame = NSRect(x: 0, y: 114, width: 340, height: 24)
-        codeField.placeholderString = "例如 K7M9-P4X2"
+        codeField.placeholderString = boundPeer == nil ? "例如 K7M9-P4X2" : "留空保持已绑定长期密钥"
 
         let roleLabel = makeLabel("本机角色 / 传送方向", y: 92)
         let rolePopup = NSPopUpButton(frame: NSRect(x: 0, y: 64, width: 340, height: 26), pullsDown: false)
@@ -1166,7 +1216,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
 
         if alert.runModal() == .alertFirstButtonReturn {
             promptedInvalidCode = nil
-            config.pairingCode = WarpCrypto.normalizeCode(codeField.stringValue)
+            let enteredCode = WarpCrypto.normalizeCode(codeField.stringValue)
+            if !enteredCode.isEmpty {
+                if config.primaryPeer != nil {
+                    config.clearPrimaryPeer()
+                }
+                config.pairingCode = enteredCode
+            }
             let newHost = hostField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             config.windowsHost = newHost.isEmpty ? "auto" : newHost
             if let p = UInt16(portField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)), p > 0 {

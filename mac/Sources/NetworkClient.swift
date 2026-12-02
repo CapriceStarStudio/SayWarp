@@ -12,7 +12,7 @@ enum ConnectionState: Equatable {
     var description: String {
         switch self {
         case .needsPairing: return "尚未配对（请填入 Windows 托盘显示的配对码）"
-        case .authFailed(let msg): return "配对码已失效: \(msg)（请更新配对码）"
+        case .authFailed(let msg): return "配对校验失败: \(msg)"
         case .searching: return "正在局域网搜索 Windows 端..."
         case .connecting(let host): return "正在加密握手 \(host)..."
         case .connected(let host): return "已加密连接 Windows (\(host))"
@@ -21,19 +21,26 @@ enum ConnectionState: Equatable {
     }
 }
 
+private struct DiscoveredHost: Equatable {
+    let host: String
+    let port: UInt16
+    let deviceId: String
+}
+
 final class NetworkClient {
     private let stateLock = NSLock()
     private var _config: WarpConfig
     private var _sockFd: Int32 = -1
     private var _crypto: WarpCrypto?
     private var _running = false
-    private var _discoveredHost: String?
+    private var _discoveredHost: DiscoveredHost?
 
     private let readQueue = DispatchQueue(label: "com.saywarp.network.read")
     private let sendQueue = DispatchQueue(label: "com.saywarp.network.send")
     private var readBuffer = Data()
 
     var onStateChanged: ((ConnectionState) -> Void)?
+    var onConfigUpdatedByNetwork: ((WarpConfig) -> Void)?
     var onWindowsFocusActive: (() -> Void)?
     var onWindowsInputBlur: (() -> Void)?
     var onPasteResult: ((Bool, String) -> Void)?
@@ -171,44 +178,67 @@ final class NetworkClient {
     private func runLoop() {
         while isRunning() {
             let cfg = currentConfig()
+            let boundPeer = cfg.primaryPeer
             let code = WarpCrypto.normalizeCode(cfg.pairingCode)
-            if code.isEmpty {
+            if boundPeer == nil && code.isEmpty {
                 emitState(.needsPairing)
                 Thread.sleep(forTimeInterval: 0.8)
                 continue
             }
 
-            let targetHost: String
             let trimmedHost = cfg.windowsHost.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmedHost.lowercased() == "auto" || trimmedHost.isEmpty {
+            let isAutoHost = trimmedHost.lowercased() == "auto" || trimmedHost.isEmpty
+            let targetHost: String
+            let targetPort: UInt16
+
+            if !isAutoHost {
+                targetHost = trimmedHost
+                targetPort = cfg.port
+            } else {
                 stateLock.lock()
                 let cached = _discoveredHost
                 stateLock.unlock()
 
-                if let cached {
-                    targetHost = cached
+                if let cached, boundPeer == nil || cached.deviceId == boundPeer?.deviceId {
+                    targetHost = cached.host
+                    targetPort = cached.port
                 } else {
                     emitState(.searching)
-                    if let found = discoverWindowsHost(port: cfg.discoveryPort) {
-                        stateLock.lock()
-                        _discoveredHost = found
-                        stateLock.unlock()
-                        targetHost = found
+                    let replies = discoverWindowsHosts(port: cfg.discoveryPort)
+                    if let peer = boundPeer {
+                        if let matched = replies.first(where: { $0.deviceId == peer.deviceId }) {
+                            stateLock.lock()
+                            _discoveredHost = matched
+                            stateLock.unlock()
+                            targetHost = matched.host
+                            targetPort = matched.port
+                        } else if !peer.lastHost.isEmpty {
+                            targetHost = peer.lastHost
+                            targetPort = peer.port > 0 ? peer.port : cfg.port
+                        } else {
+                            Thread.sleep(forTimeInterval: 0.7)
+                            continue
+                        }
                     } else {
-                        Thread.sleep(forTimeInterval: 0.7)
-                        continue
+                        if let first = replies.first {
+                            stateLock.lock()
+                            _discoveredHost = first
+                            stateLock.unlock()
+                            targetHost = first.host
+                            targetPort = first.port
+                        } else {
+                            Thread.sleep(forTimeInterval: 0.7)
+                            continue
+                        }
                     }
                 }
-            } else {
-                targetHost = trimmedHost
             }
 
             emitState(.connecting(targetHost))
-            if let fd = connectTCP(host: targetHost, port: cfg.port) {
+            if let fd = connectTCP(host: targetHost, port: targetPort) {
                 readBuffer.removeAll(keepingCapacity: true)
-                let masterKey = WarpCrypto.deriveMasterKey(pairingCode: code)
 
-                switch performHandshake(fd: fd, masterKey: masterKey) {
+                switch performHandshake(fd: fd, cfg: cfg, targetHost: targetHost, targetPort: targetPort) {
                 case .success(let crypto):
                     stateLock.lock()
                     _sockFd = fd
@@ -228,14 +258,26 @@ final class NetworkClient {
                     readLoop(fd: fd, crypto: crypto)
                     closeSocket(matching: fd)
 
+                case .pairedNeedsReconnect:
+                    shutdown(fd, SHUT_RDWR)
+                    close(fd)
+                    continue
+
                 case .authFailure(let message):
                     shutdown(fd, SHUT_RDWR)
                     close(fd)
                     emitState(.authFailed(message))
-                    // 配对码不匹配时放缓重试频率（10 秒），避免高频打扰，用户更新配对码会立即唤醒重连
+                    if isAutoHost {
+                        stateLock.lock()
+                        _discoveredHost = nil
+                        stateLock.unlock()
+                    }
+                    // 鉴权失败时放缓重试频率（10 秒），避免高频打扰，用户更新配对码或解绑会立即唤醒重连
+                    let startPeerId = boundPeer?.deviceId
                     var slept = 0
                     while isRunning() && slept < 20 {
-                        if WarpCrypto.normalizeCode(currentConfig().pairingCode) != code {
+                        let latest = currentConfig()
+                        if WarpCrypto.normalizeCode(latest.pairingCode) != code || latest.primaryPeer?.deviceId != startPeerId {
                             break
                         }
                         Thread.sleep(forTimeInterval: 0.5)
@@ -249,18 +291,18 @@ final class NetworkClient {
                     emitState(.error(message))
                 }
 
-                if trimmedHost.lowercased() == "auto" || trimmedHost.isEmpty {
+                if isAutoHost {
                     stateLock.lock()
                     _discoveredHost = nil
                     stateLock.unlock()
                 }
             } else {
-                if trimmedHost.lowercased() == "auto" || trimmedHost.isEmpty {
+                if isAutoHost {
                     stateLock.lock()
                     _discoveredHost = nil
                     stateLock.unlock()
                 }
-                emitState(.error("无法连接 \(targetHost):\(cfg.port)"))
+                emitState(.error("无法连接 \(targetHost):\(targetPort)"))
             }
 
             if isRunning() {
@@ -271,25 +313,116 @@ final class NetworkClient {
 
     private enum HandshakeResult {
         case success(WarpCrypto)
+        case pairedNeedsReconnect
         case authFailure(String)
         case failure(String)
     }
 
-    private func performHandshake(fd: Int32, masterKey: Data) -> HandshakeResult {
+    private func performHandshake(fd: Int32, cfg: WarpConfig, targetHost: String, targetPort: UInt16) -> HandshakeResult {
         guard let challengeLine = readSingleLine(fd: fd),
               let challengeObj = try? JSONSerialization.jsonObject(with: challengeLine) as? [String: Any],
-              (challengeObj["type"] as? String) == "challenge",
-              let nonceB64 = challengeObj["nonce"] as? String,
-              let serverNonce = Data(base64Encoded: nonceB64),
-              serverNonce.count == 16 else {
+              (challengeObj["type"] as? String) == "challenge" else {
             return .failure("握手失败（协议不匹配）")
+        }
+
+        let protoVer = (challengeObj["v"] as? NSNumber)?.intValue ?? 0
+        guard protoVer == 3 else {
+            return .failure("Windows 端协议版本过旧 (v\(protoVer))，请升级到 v0.1.3")
+        }
+
+        guard let nonceB64 = challengeObj["nonce"] as? String,
+              let serverNonce = Data(base64Encoded: nonceB64),
+              serverNonce.count == 16,
+              let serverId = challengeObj["server_id"] as? String,
+              !serverId.isEmpty else {
+            return .failure("握手参数无效")
+        }
+
+        let serverName = (challengeObj["device_name"] as? String) ?? ""
+        let serverPairing = (challengeObj["pairing"] as? Bool) ?? false
+
+        if let boundPeer = cfg.primaryPeer {
+            // 已绑定对端时，server_id 不匹配直接断开，绝不发 proof
+            if serverId != boundPeer.deviceId {
+                WarpLog.write("安全拦截: 发现未绑定设备 (server_id 不匹配)，已直接断开并不发送鉴权证明")
+                return .failure("检测到未绑定设备，已拒绝连接")
+            }
+
+            guard let ltk = cfg.loadPrimaryPeerLtk(), ltk.count == 32 else {
+                return .authFailure("本地长期密钥缺失，请重新配对")
+            }
+
+            guard let clientNonce = try? WarpCrypto.randomBytes(16) else {
+                return .failure("随机数生成失败")
+            }
+
+            let (crypto, clientProof, expectedServerProof) = WarpCrypto.deriveSessionV3(
+                masterKey: ltk,
+                serverNonce: serverNonce,
+                clientNonce: clientNonce
+            )
+
+            let authPayload: [String: Any] = [
+                "type": "auth",
+                "v": 3,
+                "mode": "bind",
+                "client_id": cfg.deviceId,
+                "device_name": WarpConfig.localDeviceName(),
+                "client_nonce": clientNonce.base64EncodedString(),
+                "proof": clientProof.base64EncodedString()
+            ]
+            guard writeRawJSON(fd: fd, dict: authPayload) else {
+                return .failure("发送鉴权失败")
+            }
+
+            guard let replyLine = readSingleLine(fd: fd),
+                  let replyObj = try? JSONSerialization.jsonObject(with: replyLine) as? [String: Any],
+                  let replyType = replyObj["type"] as? String else {
+                return .failure("鉴权无响应")
+            }
+
+            if replyType == "auth_fail" {
+                let msg = (replyObj["message"] as? String) ?? "设备绑定已失效"
+                return .authFailure(msg)
+            }
+
+            guard replyType == "auth_ok",
+                  let serverProofB64 = replyObj["proof"] as? String,
+                  let serverProof = Data(base64Encoded: serverProofB64),
+                  WarpCrypto.constantTimeEqual(serverProof, expectedServerProof) else {
+                return .failure("服务端身份校验失败")
+            }
+
+            var updated = currentConfig()
+            let before = updated.primaryPeer
+            updated.updatePrimaryPeerEndpoint(deviceName: serverName, lastHost: targetHost, port: targetPort)
+            if updated.primaryPeer != before {
+                stateLock.lock()
+                _config = updated
+                stateLock.unlock()
+                DispatchQueue.main.async { [weak self] in
+                    self?.onConfigUpdatedByNetwork?(updated)
+                }
+            }
+            return .success(crypto)
+        }
+
+        // 配对模式（首次绑定或重新配对）
+        guard serverPairing else {
+            return .authFailure("Windows 已绑定其他设备，请在 Windows 托盘点重新配对")
+        }
+
+        let code = WarpCrypto.normalizeCode(cfg.pairingCode)
+        guard !code.isEmpty else {
+            return .authFailure("请填写 8 位配对码")
         }
 
         guard let clientNonce = try? WarpCrypto.randomBytes(16) else {
             return .failure("随机数生成失败")
         }
 
-        let (crypto, clientProof, expectedServerProof) = WarpCrypto.deriveSession(
+        let masterKey = WarpCrypto.deriveMasterKeyV3Pair(pairingCode: code)
+        let (crypto, clientProof, expectedServerProof) = WarpCrypto.deriveSessionV3(
             masterKey: masterKey,
             serverNonce: serverNonce,
             clientNonce: clientNonce
@@ -297,11 +430,15 @@ final class NetworkClient {
 
         let authPayload: [String: Any] = [
             "type": "auth",
+            "v": 3,
+            "mode": "pair",
+            "client_id": cfg.deviceId,
+            "device_name": WarpConfig.localDeviceName(),
             "client_nonce": clientNonce.base64EncodedString(),
             "proof": clientProof.base64EncodedString()
         ]
         guard writeRawJSON(fd: fd, dict: authPayload) else {
-            return .failure("发送鉴权失败")
+            return .failure("发送配对鉴权失败")
         }
 
         guard let replyLine = readSingleLine(fd: fd),
@@ -322,7 +459,50 @@ final class NetworkClient {
             return .failure("服务端身份校验失败")
         }
 
-        return .success(crypto)
+        // 在加密通道中接收 pair_bind（256 位随机长期密钥）
+        guard let bindLine = readSingleLine(fd: fd),
+              let bindEnv = try? JSONSerialization.jsonObject(with: bindLine) as? [String: Any],
+              let bindPlain = try? crypto.open(envelope: bindEnv, expectedDirection: WarpCrypto.dirWinToMac),
+              let bindObj = try? JSONSerialization.jsonObject(with: bindPlain) as? [String: Any],
+              (bindObj["type"] as? String) == "pair_bind",
+              let bindServerId = bindObj["server_id"] as? String,
+              bindServerId == serverId,
+              let ltkB64 = bindObj["ltk"] as? String,
+              let ltk = Data(base64Encoded: ltkB64),
+              ltk.count == 32 else {
+            return .failure("接收设备绑定密钥失败")
+        }
+
+        let bindServerName = (bindObj["device_name"] as? String) ?? serverName
+        var updated = currentConfig()
+        updated.bindPrimaryPeer(
+            deviceId: serverId,
+            deviceName: bindServerName,
+            lastHost: targetHost,
+            port: targetPort,
+            ltk: ltk
+        )
+        stateLock.lock()
+        _config = updated
+        _discoveredHost = DiscoveredHost(host: targetHost, port: targetPort, deviceId: serverId)
+        stateLock.unlock()
+
+        DispatchQueue.main.async { [weak self] in
+            self?.onConfigUpdatedByNetwork?(updated)
+        }
+
+        let ackDict: [String: Any] = [
+            "type": "pair_bind_ack",
+            "client_id": updated.deviceId,
+            "device_name": WarpConfig.localDeviceName()
+        ]
+        if let ackPlain = try? JSONSerialization.data(withJSONObject: ackDict),
+           let ackEnv = try? crypto.seal(plaintext: ackPlain, direction: WarpCrypto.dirMacToWin) {
+            _ = writeRawJSON(fd: fd, dict: ackEnv)
+        }
+
+        WarpLog.write("已完成与 Windows (\(targetHost)) 的长期密钥绑定，正在切换至绑定连接")
+        return .pairedNeedsReconnect
     }
 
     private func readSingleLine(fd: Int32) -> Data? {
@@ -373,18 +553,15 @@ final class NetworkClient {
         return result
     }
 
-    private func discoverWindowsHost(port: UInt16) -> String? {
+    private func discoverWindowsHosts(port: UInt16) -> [DiscoveredHost] {
         let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
-        guard fd >= 0 else { return nil }
+        guard fd >= 0 else { return [] }
         defer { close(fd) }
 
         var broadcast: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &broadcast, socklen_t(MemoryLayout<Int32>.size))
 
-        var tv = timeval(tv_sec: 0, tv_usec: 700_000)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-
-        let probeBytes = Array("SAYWARP_DISCOVER_V2".utf8)
+        let probeBytes = Array("SAYWARP_DISCOVER_V3".utf8)
         for targetAddr in broadcastAddresses() {
             var addr = sockaddr_in()
             addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -399,25 +576,56 @@ final class NetworkClient {
             }
         }
 
-        var buffer = [UInt8](repeating: 0, count: 512)
-        var sender = sockaddr_in()
-        var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        var results: [DiscoveredHost] = []
+        var seen: Set<String> = []
+        let deadline = Date().addingTimeInterval(0.7)
 
-        let n = withUnsafeMutablePointer(to: &sender) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                recvfrom(fd, &buffer, buffer.count, 0, sa, &senderLen)
+        while isRunning() {
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0 { break }
+
+            let remainUs = max(10_000, Int(remaining * 1_000_000))
+            var tv = timeval(tv_sec: remainUs / 1_000_000, tv_usec: __darwin_suseconds_t(remainUs % 1_000_000))
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+            var buffer = [UInt8](repeating: 0, count: 512)
+            var sender = sockaddr_in()
+            var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+
+            let n = withUnsafeMutablePointer(to: &sender) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    recvfrom(fd, &buffer, buffer.count, 0, sa, &senderLen)
+                }
+            }
+            if n <= 0 {
+                if errno == EINTR { continue }
+                break
+            }
+
+            let reply = String(decoding: buffer[0..<n], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let parts = reply.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 3,
+                  parts[0] == "SAYWARP_V3",
+                  let tcpPort = UInt16(parts[1]),
+                  tcpPort > 0 else {
+                continue
+            }
+            let deviceId = String(parts[2]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !deviceId.isEmpty else { continue }
+
+            var ipBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            var sinAddr = sender.sin_addr
+            guard inet_ntop(AF_INET, &sinAddr, &ipBuf, socklen_t(INET_ADDRSTRLEN)) != nil else {
+                continue
+            }
+            let ip = String(cString: ipBuf)
+            let dedupKey = "\(ip):\(tcpPort):\(deviceId)"
+            if !seen.contains(dedupKey) {
+                seen.insert(dedupKey)
+                results.append(DiscoveredHost(host: ip, port: tcpPort, deviceId: deviceId))
             }
         }
-        guard n > 0 else { return nil }
-        let reply = String(decoding: buffer[0..<n], as: UTF8.self)
-        guard reply.hasPrefix("SAYWARP_WIN_V2") else { return nil }
-
-        var ipBuf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-        var sinAddr = sender.sin_addr
-        guard inet_ntop(AF_INET, &sinAddr, &ipBuf, socklen_t(INET_ADDRSTRLEN)) != nil else {
-            return nil
-        }
-        return String(cString: ipBuf)
+        return results
     }
 
     private func connectTCP(host: String, port: UInt16) -> Int32? {

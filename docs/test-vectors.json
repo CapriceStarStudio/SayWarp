@@ -140,5 +140,104 @@
         "expected_error": "replay_detected"
       }
     ]
+  },
+  "v3": {
+    "pair_master_key": [
+      {
+        "name": "pbkdf2_v3_pair_trimmed_lowercase",
+        "pairing_code": "  test-2345 \n",
+        "expected_master_key_b64": "pIVdheKwvHES2xYiw0PHIcZvl4hE5nUdzGB0tpETb6U="
+      },
+      {
+        "name": "pbkdf2_v3_pair_canonical",
+        "pairing_code": "WXYZ-6789",
+        "expected_master_key_b64": "ixw/YQQ9D0HqVBnBe7cs+D4M+axZ2zf/zRQqzM6q7r8="
+      }
+    ],
+    "session_derive": [
+      {
+        "name": "v3_pair_handshake_session",
+        "master_key_b64": "pIVdheKwvHES2xYiw0PHIcZvl4hE5nUdzGB0tpETb6U=",
+        "server_nonce_b64": "AAECAwQFBgcICQoLDA0ODw==",
+        "client_nonce_b64": "EBESExQVFhcYGRobHB0eHw==",
+        "expected_seed_b64": "YcGLNGdPqY5ejLoL10Fa3cgvp7huklqEzWq3bwpJRic=",
+        "expected_enc_key_b64": "ZwLBAn0CSlLi1Jb/OrWrhW/r4SzJSTkMpyAt6bqy7YE=",
+        "expected_mac_key_b64": "XaRwSpYlX5hkxwU/5+49TeI0FdCX1SQZGXr3NuolmNo=",
+        "expected_client_proof_b64": "UciaqWDsxaSFDPZVkxBHzypGc7c2zOy/neBGlVTJszI=",
+        "expected_server_proof_b64": "0NRYtxXpuE0BrzkVIB6HJDJMjN06Q3Gh4j/N36vlRk4="
+      },
+      {
+        "name": "v3_bind_ltk_handshake_session",
+        "master_key_b64": "EBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8=",
+        "server_nonce_b64": "ICEiIyQlJicoKSorLC0uLw==",
+        "client_nonce_b64": "MDEyMzQ1Njc4OTo7PD0+Pw==",
+        "expected_seed_b64": "Ev/QZzf4KYXugFEn7G9vKLudLOF98H7HTA36Pu/EQKY=",
+        "expected_enc_key_b64": "YKYFU/X/qHCixszv/IR3K3NrZBIyV2Sef160iqB08M4=",
+        "expected_mac_key_b64": "ivT8tGnLTk7Q24kazTK8ggNLiGqcD9j0SxKCL3XhXCc=",
+        "expected_client_proof_b64": "KZFEC9YUx2az0d1EkyTsggOBMl3d44+6eRdW9ynuQRA=",
+        "expected_server_proof_b64": "RIlPYxe5aWvmu2x3Bgg9Hh8S/O75W3GPL/umWiMoYDo="
+      }
+    ],
+    "frames": [
+      {
+        "name": "v3_frame_pair_bind_win_to_mac",
+        "enc_key_b64": "ZwLBAn0CSlLi1Jb/OrWrhW/r4SzJSTkMpyAt6bqy7YE=",
+        "mac_key_b64": "XaRwSpYlX5hkxwU/5+49TeI0FdCX1SQZGXr3NuolmNo=",
+        "direction": 2,
+        "seq": 1,
+        "iv_b64": "QEFCQ0RFRkdISUpLTE1OTw==",
+        "plaintext_utf8": "{\"type\":\"pair_bind\",\"ltk\":\"EBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8=\",\"server_id\":\"00112233445566778899aabbccddeeff\",\"device_name\":\"Jack-Win-Desktop\"}",
+        "expected_ct_b64": "PSt+ZtQXPwy2BJa+CK3uXJe1DQf+LvgeDUt6B4QhI5QdHnEQpKU2EIfQZhQucJHsS0rKZnv+bJegXnDCqHkLewlFK3ee/6Ipe5o1ggdvG467nDZmGnVPC+UPGU0BrFwM1x+SG0/FDwpYQ9DUifv5qPch2YrUWdKgpe1zYCzrRyiJi2Ufz1VNDd0hMlN3CrBJoqv6VSeQy0OvXb+VGu7Iqg==",
+        "expected_mac_b64": "kycT+9oVY2xyY9tlU0KFy6sUaiZs+gH3T9yXDAgd4iM="
+      },
+      {
+        "name": "v3_frame_pair_bind_ack_mac_to_win",
+        "enc_key_b64": "ZwLBAn0CSlLi1Jb/OrWrhW/r4SzJSTkMpyAt6bqy7YE=",
+        "mac_key_b64": "XaRwSpYlX5hkxwU/5+49TeI0FdCX1SQZGXr3NuolmNo=",
+        "direction": 1,
+        "seq": 1,
+        "iv_b64": "UFFSU1RVVldYWVpbXF1eXw==",
+        "plaintext_utf8": "{\"type\":\"pair_bind_ack\",\"client_id\":\"ffeeddccbbaa99887766554433221100\",\"device_name\":\"Jack-MacBook-Pro\"}",
+        "expected_ct_b64": "JNs51ox131YDVWpcABiobONUGqFqXB85tT86DhS9yeM3aDdWHVlbylcjbBabg8tVb+FG+p8H3b4p38ItzqQHU9zVNF7/249YQnRRQ2Ff7ord67DYmkFEH+uHs+IjhJSkpTYH9M7CVlBkkIRXPAvL3Q==",
+        "expected_mac_b64": "77FTPyTZrACpZGr7eFKixUTm3WO++PGwoFmYeX7t2ck="
+      }
+    ],
+    "frame_rejects": [
+      {
+        "name": "v3_tampered_pair_bind_mac",
+        "enc_key_b64": "ZwLBAn0CSlLi1Jb/OrWrhW/r4SzJSTkMpyAt6bqy7YE=",
+        "mac_key_b64": "XaRwSpYlX5hkxwU/5+49TeI0FdCX1SQZGXr3NuolmNo=",
+        "direction": 2,
+        "setup_valid_frames": [],
+        "frame": {
+          "s": 1,
+          "iv": "QEFCQ0RFRkdISUpLTE1OTw==",
+          "ct": "PSt+ZtQXPwy2BJa+CK3uXJe1DQf+LvgeDUt6B4QhI5QdHnEQpKU2EIfQZhQucJHsS0rKZnv+bJegXnDCqHkLewlFK3ee/6Ipe5o1ggdvG467nDZmGnVPC+UPGU0BrFwM1x+SG0/FDwpYQ9DUifv5qPch2YrUWdKgpe1zYCzrRyiJi2Ufz1VNDd0hMlN3CrBJoqv6VSeQy0OvXb+VGu7Iqg==",
+          "mac": "bCcT+9oVY2xyY9tlU0KFy6sUaiZs+gH3T9yXDAgd4iM="
+        },
+        "expected_error": "mac_mismatch"
+      },
+      {
+        "name": "v3_bind_replay_regressed_seq",
+        "enc_key_b64": "YKYFU/X/qHCixszv/IR3K3NrZBIyV2Sef160iqB08M4=",
+        "mac_key_b64": "ivT8tGnLTk7Q24kazTK8ggNLiGqcD9j0SxKCL3XhXCc=",
+        "direction": 1,
+        "setup_valid_frames": [
+          {
+            "s": 2,
+            "iv": "YGFiY2RlZmdoaWprbG1ubw==",
+            "ct": "CfIe6APE3hU98ZtW32hOVsjve8jz0kgUltPgFOViGSwHUcSTZOcdSDCclaMxWhk731VFPTGpDzdmq8rxMulNZQ==",
+            "mac": "ED6G6tY41aUDBelE+DCScqe11/IBAX8LHWQ2PUvRmgw="
+          }
+        ],
+        "frame": {
+          "s": 1,
+          "iv": "UFFSU1RVVldYWVpbXF1eXw==",
+          "ct": "JNs51ox131YDVWpcABiobONUGqFqXB85tT86DhS9yeM3aDdWHVlbylcjbBabg8tVb+FG+p8H3b4p38ItzqQHU9zVNF7/249YQnRRQ2Ff7ord67DYmkFEH+uHs+IjhJSkpTYH9M7CVlBkkIRXPAvL3Q==",
+          "mac": "77FTPyTZrACpZGr7eFKixUTm3WO++PGwoFmYeX7t2ck="
+        },
+        "expected_error": "replay_detected"
+      }
+    ]
   }
 }

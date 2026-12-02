@@ -6,8 +6,8 @@
 
 1. **坚持零第三方运行时依赖**：
    - macOS 端仅使用苹果系统内置框架（`AppKit`、`Foundation`、`CommonCrypto`、`Security`、`ApplicationServices`）。
-   - Windows 端仅使用 Windows 10/11 原生内置的 `.NET Framework 4.8` 编译器（`csc.exe`）与系统程序集（`System.Windows.Forms`、`System.Drawing`、`System.Web.Extensions`、`UIAutomationClient`、`UIAutomationTypes`、`WindowsBase`），`win/Program.cs` 请严格保持 **C# 5.0 语法兼容**（避免使用 `$""` 字符串插值、`?.` 空条件运算符等 C# 6+ 语法）。
-2. **安全第一**：禁止引入硬编码默认密钥，任何网络消息必须走 v2 加密通道并校验私网边界。
+   - Windows 端仅使用 Windows 10/11 原生内置的 `.NET Framework 4.8` 编译器（`csc.exe`）与系统程序集（`System.Windows.Forms`、`System.Drawing`、`System.Security`、`System.Web.Extensions`、`UIAutomationClient`、`UIAutomationTypes`、`WindowsBase`），`win/Program.cs` 请严格保持 **C# 5.0 语法兼容**（避免使用 `$""` 字符串插值、`?.` 空条件运算符等 C# 6+ 语法）。
+2. **安全第一**：禁止引入硬编码默认密钥，任何网络消息必须走 v3 加密通道（长期密钥绑定）并校验私网边界。
 
 ## 本地构建与调试
 

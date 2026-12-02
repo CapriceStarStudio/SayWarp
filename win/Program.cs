@@ -24,6 +24,36 @@ using Microsoft.Win32;
 [assembly: AssemblyVersion("0.1.2.0")]
 [assembly: AssemblyFileVersion("0.1.2.0")]
 
+public enum SayWarpOpenErrorCode
+{
+    InvalidFrame,
+    ReplayDetected,
+    MacMismatch,
+    DecryptionFailed
+}
+
+public sealed class SayWarpCryptoException : Exception
+{
+    private readonly SayWarpOpenErrorCode _code;
+
+    public SayWarpOpenErrorCode Code
+    {
+        get { return _code; }
+    }
+
+    public SayWarpCryptoException(SayWarpOpenErrorCode code, string message)
+        : base(message)
+    {
+        _code = code;
+    }
+
+    public SayWarpCryptoException(SayWarpOpenErrorCode code, string message, Exception inner)
+        : base(message, inner)
+    {
+        _code = code;
+    }
+}
+
 public sealed class SayWarpCryptoWin
 {
     public const byte DirMacToWin = 0x01;
@@ -59,6 +89,12 @@ public sealed class SayWarpCryptoWin
         return sb.ToString();
     }
 
+    public static string GenerateDeviceId()
+    {
+        byte[] raw = RandomBytes(16);
+        return BitConverter.ToString(raw).Replace("-", "").ToLowerInvariant();
+    }
+
     public static byte[] RandomBytes(int count)
     {
         var buf = new byte[count];
@@ -77,28 +113,64 @@ public sealed class SayWarpCryptoWin
         }
     }
 
-    /// 标准 PBKDF2-HMAC-SHA256 单块 32 字节（10,000 轮），与 macOS Swift 逐字节一致
-    public static byte[] DeriveMasterKey(string pairingCode)
+    private static byte[] DerivePbkdf2Sha256(string pairingCode, string saltText, int iterations)
     {
         byte[] keyData = Encoding.UTF8.GetBytes(NormalizeCode(pairingCode));
-        byte[] salt = Encoding.UTF8.GetBytes("SayWarp-v2-Salt");
+        byte[] salt = Encoding.UTF8.GetBytes(saltText);
         byte[] saltBlock = new byte[salt.Length + 4];
         Buffer.BlockCopy(salt, 0, saltBlock, 0, salt.Length);
         saltBlock[salt.Length + 3] = 0x01;
 
-        byte[] u = HmacSha256(keyData, saltBlock);
-        byte[] result = new byte[u.Length];
-        Buffer.BlockCopy(u, 0, result, 0, u.Length);
-
-        for (int iter = 2; iter <= 10000; iter++)
+        using (var hmac = new HMACSHA256(keyData))
         {
-            u = HmacSha256(keyData, u);
-            for (int i = 0; i < result.Length; i++)
+            byte[] u = hmac.ComputeHash(saltBlock);
+            byte[] result = new byte[u.Length];
+            Buffer.BlockCopy(u, 0, result, 0, u.Length);
+
+            for (int iter = 2; iter <= iterations; iter++)
             {
-                result[i] ^= u[i];
+                u = hmac.ComputeHash(u);
+                for (int i = 0; i < result.Length; i++)
+                {
+                    result[i] ^= u[i];
+                }
             }
+            return result;
         }
-        return result;
+    }
+
+    /// v2 标准 PBKDF2-HMAC-SHA256 单块 32 字节（10,000 轮），供 v2 向量自检使用
+    public static byte[] DeriveMasterKey(string pairingCode)
+    {
+        return DerivePbkdf2Sha256(pairingCode, "SayWarp-v2-Salt", 10000);
+    }
+
+    /// v3 配对阶段 PBKDF2-HMAC-SHA256 单块 32 字节（200,000 轮）
+    public static byte[] DeriveMasterKeyV3Pair(string pairingCode)
+    {
+        return DerivePbkdf2Sha256(pairingCode, "SayWarp-v3-Pair", 200000);
+    }
+
+    private static void DeriveSessionWithVersion(
+        byte[] masterKey,
+        byte[] serverNonce,
+        byte[] clientNonce,
+        string versionSuffix,
+        out SayWarpCryptoWin crypto,
+        out byte[] sessionSeed,
+        out byte[] encKey,
+        out byte[] macKey,
+        out byte[] expectedClientProof,
+        out byte[] serverProof)
+    {
+        byte[] combined = Concat(serverNonce, clientNonce);
+        sessionSeed = HmacSha256(masterKey, combined);
+        encKey = HmacSha256(sessionSeed, Encoding.UTF8.GetBytes("saywarp-enc-" + versionSuffix));
+        macKey = HmacSha256(sessionSeed, Encoding.UTF8.GetBytes("saywarp-mac-" + versionSuffix));
+
+        expectedClientProof = HmacSha256(macKey, Concat(Encoding.UTF8.GetBytes("client-auth-" + versionSuffix), combined));
+        serverProof = HmacSha256(macKey, Concat(Encoding.UTF8.GetBytes("server-auth-" + versionSuffix), combined));
+        crypto = new SayWarpCryptoWin(encKey, macKey);
     }
 
     public static void DeriveSessionDetails(
@@ -112,14 +184,10 @@ public sealed class SayWarpCryptoWin
         out byte[] expectedClientProof,
         out byte[] serverProof)
     {
-        byte[] combined = Concat(serverNonce, clientNonce);
-        sessionSeed = HmacSha256(masterKey, combined);
-        encKey = HmacSha256(sessionSeed, Encoding.UTF8.GetBytes("saywarp-enc-v2"));
-        macKey = HmacSha256(sessionSeed, Encoding.UTF8.GetBytes("saywarp-mac-v2"));
-
-        expectedClientProof = HmacSha256(macKey, Concat(Encoding.UTF8.GetBytes("client-auth-v2"), combined));
-        serverProof = HmacSha256(macKey, Concat(Encoding.UTF8.GetBytes("server-auth-v2"), combined));
-        crypto = new SayWarpCryptoWin(encKey, macKey);
+        DeriveSessionWithVersion(
+            masterKey, serverNonce, clientNonce, "v2",
+            out crypto, out sessionSeed, out encKey, out macKey,
+            out expectedClientProof, out serverProof);
     }
 
     public static void DeriveSession(
@@ -134,6 +202,46 @@ public sealed class SayWarpCryptoWin
         byte[] encKey;
         byte[] macKey;
         DeriveSessionDetails(
+            masterKey,
+            serverNonce,
+            clientNonce,
+            out crypto,
+            out sessionSeed,
+            out encKey,
+            out macKey,
+            out expectedClientProof,
+            out serverProof);
+    }
+
+    public static void DeriveSessionDetailsV3(
+        byte[] masterKey,
+        byte[] serverNonce,
+        byte[] clientNonce,
+        out SayWarpCryptoWin crypto,
+        out byte[] sessionSeed,
+        out byte[] encKey,
+        out byte[] macKey,
+        out byte[] expectedClientProof,
+        out byte[] serverProof)
+    {
+        DeriveSessionWithVersion(
+            masterKey, serverNonce, clientNonce, "v3",
+            out crypto, out sessionSeed, out encKey, out macKey,
+            out expectedClientProof, out serverProof);
+    }
+
+    public static void DeriveSessionV3(
+        byte[] masterKey,
+        byte[] serverNonce,
+        byte[] clientNonce,
+        out SayWarpCryptoWin crypto,
+        out byte[] expectedClientProof,
+        out byte[] serverProof)
+    {
+        byte[] sessionSeed;
+        byte[] encKey;
+        byte[] macKey;
+        DeriveSessionDetailsV3(
             masterKey,
             serverNonce,
             clientNonce,
@@ -182,27 +290,48 @@ public sealed class SayWarpCryptoWin
 
     public byte[] Open(Dictionary<string, object> env, byte expectedDirection)
     {
-        if (env == null || !env.ContainsKey("s") || !env.ContainsKey("iv") || !env.ContainsKey("ct") || !env.ContainsKey("mac"))
-            throw new InvalidOperationException("invalid frame");
+        if (env == null || !env.ContainsKey("s") || !env.ContainsKey("iv") || !env.ContainsKey("ct") || !env.ContainsKey("mac")
+            || env["s"] == null || env["iv"] == null || env["ct"] == null || env["mac"] == null)
+            throw new SayWarpCryptoException(SayWarpOpenErrorCode.InvalidFrame, "invalid frame");
 
-        ulong seq = Convert.ToUInt64(env["s"]);
-        byte[] iv = Convert.FromBase64String(env["iv"].ToString());
-        byte[] ct = Convert.FromBase64String(env["ct"].ToString());
-        byte[] mac = Convert.FromBase64String(env["mac"].ToString());
+        ulong seq;
+        byte[] iv;
+        byte[] ct;
+        byte[] mac;
+        try
+        {
+            seq = Convert.ToUInt64(env["s"]);
+            iv = Convert.FromBase64String(env["iv"].ToString());
+            ct = Convert.FromBase64String(env["ct"].ToString());
+            mac = Convert.FromBase64String(env["mac"].ToString());
+        }
+        catch (Exception ex)
+        {
+            throw new SayWarpCryptoException(SayWarpOpenErrorCode.InvalidFrame, "invalid frame encoding", ex);
+        }
 
         if (iv.Length != 16 || ct.Length == 0 || (ct.Length % 16) != 0 || mac.Length != 32)
-            throw new InvalidOperationException("invalid frame sizes");
+            throw new SayWarpCryptoException(SayWarpOpenErrorCode.InvalidFrame, "invalid frame sizes");
 
         lock (_seqLock)
         {
-            if (seq <= _lastRecvSeq) throw new InvalidOperationException("replay detected");
+            if (seq <= _lastRecvSeq)
+                throw new SayWarpCryptoException(SayWarpOpenErrorCode.ReplayDetected, "replay detected");
         }
 
         byte[] expectedMac = ComputeFrameMac(expectedDirection, seq, iv, ct);
         if (!ConstantTimeEqual(mac, expectedMac))
-            throw new InvalidOperationException("mac mismatch");
+            throw new SayWarpCryptoException(SayWarpOpenErrorCode.MacMismatch, "mac mismatch");
 
-        byte[] plaintext = AesDecrypt(ct, iv);
+        byte[] plaintext;
+        try
+        {
+            plaintext = AesDecrypt(ct, iv);
+        }
+        catch (CryptographicException cex)
+        {
+            throw new SayWarpCryptoException(SayWarpOpenErrorCode.DecryptionFailed, "decryption failed", cex);
+        }
 
         lock (_seqLock)
         {
@@ -497,15 +626,25 @@ public static class SayWarpTrayApp
         }
     }
 
+    private sealed class PeerBinding
+    {
+        public string deviceId = "";
+        public string deviceName = "";
+        public string ltkProtected = "";
+    }
+
     private sealed class AppConfig
     {
+        public string deviceId = "";
         public int port = 38765;
         public int discoveryPort = 38766;
         public string pairingCode = "";
+        public List<PeerBinding> peers = new List<PeerBinding>();
         public bool restoreClipboard = true;
         public string mode = ModeMacToWin;
         public int debounceMs = 300;
         public bool pressEnterAfterPaste = false;
+        public bool allowRemoteEnter = true;
         public bool alwaysShowHud = false;
         public bool showMirrorHud = true;
         public bool requireInputFocus = true;
@@ -513,8 +652,10 @@ public static class SayWarpTrayApp
 
     private static readonly BlockingCollection<PasteJob> _pasteQueue = new BlockingCollection<PasteJob>();
     private static readonly object _sessionLock = new object();
+    private static readonly object _configLock = new object();
     private static readonly object _logLock = new object();
     private static readonly List<string> _logHistory = new List<string>();
+    private static readonly byte[] _dpapiEntropy = Encoding.UTF8.GetBytes("SayWarp-v3-LTK");
 
     private static ActiveSession _activeSession = null;
     private static AppConfig _cfg = new AppConfig();
@@ -522,7 +663,8 @@ public static class SayWarpTrayApp
     private static string _logPath;
     private static string _exePath;
     private static bool _consoleMode;
-    private static byte[] _masterKey;
+    private static volatile bool _pairingMode = false;
+    private static byte[] _pairMasterKeyV3 = null;
     private static volatile string _pasteStage = "idle";
     private static long _ignoreInputUntilTicks = 0;
     private static long _lastWinActivityTicks = 0;
@@ -554,6 +696,7 @@ public static class SayWarpTrayApp
     private static ToolStripMenuItem _miMirrorHud;
     private static ToolStripMenuItem _miRequireInput;
     private static ToolStripMenuItem _miPressEnter;
+    private static ToolStripMenuItem _miAllowRemoteEnter;
     private static ToolStripMenuItem _miRestore;
     private static ToolStripMenuItem _miAutoStart;
     private static readonly Dictionary<int, ToolStripMenuItem> _debounceItems = new Dictionary<int, ToolStripMenuItem>();
@@ -781,24 +924,41 @@ public static class SayWarpTrayApp
             string lanIps = string.Join(", ", GetLanIPs());
             Log("SayWarp 双向加密引擎已启动 (v0.1.2)");
             Log("当前角色模式  : " + ModeLabel(_cfg.mode));
+            Log("设备 ID       : " + _cfg.deviceId);
+            Log("配对状态      : " + (_pairingMode ? "待配对（一次性配对码已就绪）" : "已绑定对端长期密钥"));
             Log("本机局域网 IP : " + lanIps);
             Log("端口 TCP/UDP  : " + _cfg.port + " / " + _cfg.discoveryPort);
-            Log("随机配对码    : " + _cfg.pairingCode, "随机配对码已就绪 (长度=" + _cfg.pairingCode.Length + ")");
+            if (_pairingMode)
+            {
+                Log("随机配对码    : " + _cfg.pairingCode, "一次性配对码已就绪 (长度=" + _cfg.pairingCode.Length + ")");
+            }
             Log("诊断日志文件  : " + _logPath);
 
             if (!consoleMode)
             {
-                _trayIcon.ShowBalloonTip(
-                    5000,
-                    "SayWarp 已启动（端到端加密）",
-                    "配对码: " + _cfg.pairingCode + "\n本机 IP: " + GetPrimaryLanIp(),
-                    ToolTipIcon.Info
-                );
-                if (_isNewlyGeneratedCode)
+                if (_pairingMode)
                 {
-                    ShowPairingCard(
-                        "SayWarp 已生成全新配对码",
-                        "检测到首次运行或重装，已为你自动生成随机配对码。请点击复制并粘贴到 Mac 端配对窗口（连接成功后本卡片会自动关闭）："
+                    _trayIcon.ShowBalloonTip(
+                        5000,
+                        "SayWarp 已启动（待配对）",
+                        "一次性配对码: " + _cfg.pairingCode + "\n本机 IP: " + GetPrimaryLanIp(),
+                        ToolTipIcon.Info
+                    );
+                    if (_isNewlyGeneratedCode)
+                    {
+                        ShowPairingCard(
+                            "SayWarp 已生成全新配对码",
+                            "检测到首次运行或重装，已为你自动生成随机配对码。请点击复制并粘贴到 Mac 端配对窗口（绑定成功后本卡片会自动关闭）："
+                        );
+                    }
+                }
+                else
+                {
+                    _trayIcon.ShowBalloonTip(
+                        4000,
+                        "SayWarp 已启动（端到端加密）",
+                        "已绑定对端设备，等待加密连接\n本机 IP: " + GetPrimaryLanIp(),
+                        ToolTipIcon.Info
                     );
                 }
             }
@@ -807,6 +967,43 @@ public static class SayWarpTrayApp
 
             ShutdownAll();
             hiddenForm.Dispose();
+        }
+    }
+
+    private static string LocalDeviceName()
+    {
+        try
+        {
+            string name = Environment.MachineName;
+            return string.IsNullOrEmpty(name) ? "Windows" : name;
+        }
+        catch
+        {
+            return "Windows";
+        }
+    }
+
+    private static string ProtectLtk(byte[] ltk)
+    {
+        if (ltk == null || ltk.Length != 32) return "";
+        byte[] protectedBytes = ProtectedData.Protect(ltk, _dpapiEntropy, DataProtectionScope.CurrentUser);
+        return Convert.ToBase64String(protectedBytes);
+    }
+
+    private static byte[] UnprotectLtk(string protectedB64)
+    {
+        if (string.IsNullOrEmpty(protectedB64)) return null;
+        try
+        {
+            byte[] protectedBytes = Convert.FromBase64String(protectedB64);
+            byte[] raw = ProtectedData.Unprotect(protectedBytes, _dpapiEntropy, DataProtectionScope.CurrentUser);
+            if (raw == null || raw.Length != 32) return null;
+            return raw;
+        }
+        catch (Exception ex)
+        {
+            Log("读取长期密钥失败（将回退待配对）: " + ex.Message);
+            return null;
         }
     }
 
@@ -821,41 +1018,92 @@ public static class SayWarpTrayApp
     {
         var ser = new JavaScriptSerializer();
         bool changed = false;
-        if (File.Exists(_configPath))
+        lock (_configLock)
         {
-            try
+            if (File.Exists(_configPath))
             {
-                string raw = File.ReadAllText(_configPath, Encoding.UTF8);
-                var dict = ser.Deserialize<Dictionary<string, object>>(raw);
-                if (dict != null)
+                try
                 {
-                    if (dict.ContainsKey("port") && dict["port"] != null) _cfg.port = Convert.ToInt32(dict["port"]);
-                    if (dict.ContainsKey("discoveryPort") && dict["discoveryPort"] != null) _cfg.discoveryPort = Convert.ToInt32(dict["discoveryPort"]);
-                    if (dict.ContainsKey("restoreClipboard") && dict["restoreClipboard"] != null) _cfg.restoreClipboard = Convert.ToBoolean(dict["restoreClipboard"]);
-                    if (dict.ContainsKey("pairingCode") && dict["pairingCode"] != null) _cfg.pairingCode = SayWarpCryptoWin.NormalizeCode(dict["pairingCode"].ToString());
-                    if (dict.ContainsKey("mode") && dict["mode"] != null) _cfg.mode = NormalizeMode(dict["mode"].ToString());
-                    if (dict.ContainsKey("debounceMs") && dict["debounceMs"] != null) _cfg.debounceMs = Math.Max(80, Convert.ToInt32(dict["debounceMs"]));
-                    if (dict.ContainsKey("pressEnterAfterPaste") && dict["pressEnterAfterPaste"] != null) _cfg.pressEnterAfterPaste = Convert.ToBoolean(dict["pressEnterAfterPaste"]);
-                    if (dict.ContainsKey("alwaysShowHud") && dict["alwaysShowHud"] != null) _cfg.alwaysShowHud = Convert.ToBoolean(dict["alwaysShowHud"]);
-                    if (dict.ContainsKey("showMirrorHud") && dict["showMirrorHud"] != null) _cfg.showMirrorHud = Convert.ToBoolean(dict["showMirrorHud"]);
-                    if (dict.ContainsKey("requireInputFocus") && dict["requireInputFocus"] != null) _cfg.requireInputFocus = Convert.ToBoolean(dict["requireInputFocus"]);
+                    string raw = File.ReadAllText(_configPath, Encoding.UTF8);
+                    var dict = ser.Deserialize<Dictionary<string, object>>(raw);
+                    if (dict != null)
+                    {
+                        if (dict.ContainsKey("deviceId") && dict["deviceId"] != null) _cfg.deviceId = dict["deviceId"].ToString().Trim();
+                        if (dict.ContainsKey("port") && dict["port"] != null) _cfg.port = Convert.ToInt32(dict["port"]);
+                        if (dict.ContainsKey("discoveryPort") && dict["discoveryPort"] != null) _cfg.discoveryPort = Convert.ToInt32(dict["discoveryPort"]);
+                        if (dict.ContainsKey("restoreClipboard") && dict["restoreClipboard"] != null) _cfg.restoreClipboard = Convert.ToBoolean(dict["restoreClipboard"]);
+                        if (dict.ContainsKey("pairingCode") && dict["pairingCode"] != null) _cfg.pairingCode = SayWarpCryptoWin.NormalizeCode(dict["pairingCode"].ToString());
+                        if (dict.ContainsKey("mode") && dict["mode"] != null) _cfg.mode = NormalizeMode(dict["mode"].ToString());
+                        if (dict.ContainsKey("debounceMs") && dict["debounceMs"] != null) _cfg.debounceMs = Math.Max(80, Convert.ToInt32(dict["debounceMs"]));
+                        if (dict.ContainsKey("pressEnterAfterPaste") && dict["pressEnterAfterPaste"] != null) _cfg.pressEnterAfterPaste = Convert.ToBoolean(dict["pressEnterAfterPaste"]);
+                        if (dict.ContainsKey("allowRemoteEnter") && dict["allowRemoteEnter"] != null) _cfg.allowRemoteEnter = Convert.ToBoolean(dict["allowRemoteEnter"]);
+                        if (dict.ContainsKey("alwaysShowHud") && dict["alwaysShowHud"] != null) _cfg.alwaysShowHud = Convert.ToBoolean(dict["alwaysShowHud"]);
+                        if (dict.ContainsKey("showMirrorHud") && dict["showMirrorHud"] != null) _cfg.showMirrorHud = Convert.ToBoolean(dict["showMirrorHud"]);
+                        if (dict.ContainsKey("requireInputFocus") && dict["requireInputFocus"] != null) _cfg.requireInputFocus = Convert.ToBoolean(dict["requireInputFocus"]);
+
+                        if (dict.ContainsKey("peers") && dict["peers"] is System.Collections.IList)
+                        {
+                            _cfg.peers.Clear();
+                            var list = (System.Collections.IList)dict["peers"];
+                            for (int i = 0; i < list.Count; i++)
+                            {
+                                var item = list[i] as Dictionary<string, object>;
+                                if (item == null) continue;
+                                string pid = item.ContainsKey("deviceId") && item["deviceId"] != null ? item["deviceId"].ToString().Trim() : "";
+                                string pname = item.ContainsKey("deviceName") && item["deviceName"] != null ? item["deviceName"].ToString() : "";
+                                string pkey = item.ContainsKey("ltkProtected") && item["ltkProtected"] != null ? item["ltkProtected"].ToString() : "";
+                                if (!string.IsNullOrEmpty(pid) && !string.IsNullOrEmpty(pkey))
+                                {
+                                    _cfg.peers.Add(new PeerBinding
+                                    {
+                                        deviceId = pid,
+                                        deviceName = pname,
+                                        ltkProtected = pkey
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log("读取配置失败，将重建默认配置: " + ex.Message);
                 }
             }
-            catch (Exception ex)
+
+            if (string.IsNullOrEmpty(_cfg.deviceId))
             {
-                Log("读取配置失败，将重建默认配置: " + ex.Message);
+                _cfg.deviceId = SayWarpCryptoWin.GenerateDeviceId();
+                changed = true;
             }
-        }
-        if (string.IsNullOrEmpty(_cfg.pairingCode) || _cfg.pairingCode == "OINK-VOICE-RELAY")
-        {
-            _cfg.pairingCode = SayWarpCryptoWin.GeneratePairingCode();
-            _isNewlyGeneratedCode = true;
-            changed = true;
-        }
-        _masterKey = SayWarpCryptoWin.DeriveMasterKey(_cfg.pairingCode);
-        if (changed || !File.Exists(_configPath))
-        {
-            SaveConfig();
+            if (string.IsNullOrEmpty(_cfg.pairingCode) || _cfg.pairingCode == "OINK-VOICE-RELAY")
+            {
+                _cfg.pairingCode = SayWarpCryptoWin.GeneratePairingCode();
+                _isNewlyGeneratedCode = true;
+                changed = true;
+            }
+
+            bool hasValidBoundPeer = false;
+            if (_cfg.peers.Count > 0)
+            {
+                byte[] testLtk = UnprotectLtk(_cfg.peers[0].ltkProtected);
+                if (testLtk != null)
+                {
+                    hasValidBoundPeer = true;
+                }
+                else
+                {
+                    _cfg.peers.Clear();
+                    changed = true;
+                }
+            }
+            _pairingMode = !hasValidBoundPeer;
+            _pairMasterKeyV3 = SayWarpCryptoWin.DeriveMasterKeyV3Pair(_cfg.pairingCode);
+
+            if (changed || !File.Exists(_configPath))
+            {
+                SaveConfig();
+            }
         }
     }
 
@@ -863,20 +1111,45 @@ public static class SayWarpTrayApp
     {
         try
         {
+            var ser = new JavaScriptSerializer();
             var sb = new StringBuilder();
-            sb.AppendLine("{");
-            sb.AppendLine("  \"port\": " + _cfg.port + ",");
-            sb.AppendLine("  \"discoveryPort\": " + _cfg.discoveryPort + ",");
-            sb.AppendLine("  \"pairingCode\": \"" + _cfg.pairingCode + "\",");
-            sb.AppendLine("  \"mode\": \"" + _cfg.mode + "\",");
-            sb.AppendLine("  \"debounceMs\": " + _cfg.debounceMs + ",");
-            sb.AppendLine("  \"pressEnterAfterPaste\": " + (_cfg.pressEnterAfterPaste ? "true" : "false") + ",");
-            sb.AppendLine("  \"alwaysShowHud\": " + (_cfg.alwaysShowHud ? "true" : "false") + ",");
-            sb.AppendLine("  \"showMirrorHud\": " + (_cfg.showMirrorHud ? "true" : "false") + ",");
-            sb.AppendLine("  \"requireInputFocus\": " + (_cfg.requireInputFocus ? "true" : "false") + ",");
-            sb.AppendLine("  \"restoreClipboard\": " + (_cfg.restoreClipboard ? "true" : "false"));
-            sb.AppendLine("}");
-            File.WriteAllText(_configPath, sb.ToString(), new UTF8Encoding(false));
+            lock (_configLock)
+            {
+                sb.AppendLine("{");
+                sb.AppendLine("  \"deviceId\": " + ser.Serialize(_cfg.deviceId) + ",");
+                sb.AppendLine("  \"port\": " + _cfg.port + ",");
+                sb.AppendLine("  \"discoveryPort\": " + _cfg.discoveryPort + ",");
+                sb.AppendLine("  \"pairingCode\": " + ser.Serialize(_cfg.pairingCode) + ",");
+                sb.AppendLine("  \"mode\": " + ser.Serialize(_cfg.mode) + ",");
+                sb.AppendLine("  \"debounceMs\": " + _cfg.debounceMs + ",");
+                sb.AppendLine("  \"pressEnterAfterPaste\": " + (_cfg.pressEnterAfterPaste ? "true" : "false") + ",");
+                sb.AppendLine("  \"allowRemoteEnter\": " + (_cfg.allowRemoteEnter ? "true" : "false") + ",");
+                sb.AppendLine("  \"alwaysShowHud\": " + (_cfg.alwaysShowHud ? "true" : "false") + ",");
+                sb.AppendLine("  \"showMirrorHud\": " + (_cfg.showMirrorHud ? "true" : "false") + ",");
+                sb.AppendLine("  \"requireInputFocus\": " + (_cfg.requireInputFocus ? "true" : "false") + ",");
+                sb.AppendLine("  \"restoreClipboard\": " + (_cfg.restoreClipboard ? "true" : "false") + ",");
+                sb.Append("  \"peers\": [");
+                if (_cfg.peers != null && _cfg.peers.Count > 0)
+                {
+                    sb.AppendLine();
+                    for (int i = 0; i < _cfg.peers.Count; i++)
+                    {
+                        PeerBinding p = _cfg.peers[i];
+                        sb.Append("    { \"deviceId\": " + ser.Serialize(p.deviceId ?? "")
+                            + ", \"deviceName\": " + ser.Serialize(p.deviceName ?? "")
+                            + ", \"ltkProtected\": " + ser.Serialize(p.ltkProtected ?? "") + " }");
+                        if (i < _cfg.peers.Count - 1) sb.Append(",");
+                        sb.AppendLine();
+                    }
+                    sb.AppendLine("  ]");
+                }
+                else
+                {
+                    sb.AppendLine("]");
+                }
+                sb.AppendLine("}");
+                File.WriteAllText(_configPath, sb.ToString(), new UTF8Encoding(false));
+            }
         }
         catch (Exception ex)
         {
@@ -1574,7 +1847,15 @@ public static class SayWarpTrayApp
 
         _miStatus = new ToolStripMenuItem("状态: 等待 Mac 连接...") { Enabled = false };
         _miCode = new ToolStripMenuItem("配对码: " + _cfg.pairingCode + "  (点击复制)");
-        _miCode.Click += (s, e) => CopyToClipboardWithTip(_cfg.pairingCode, "配对码已复制，请粘贴到 Mac 端设置中。");
+        _miCode.Click += (s, e) =>
+        {
+            if (!_pairingMode)
+            {
+                _trayIcon.ShowBalloonTip(2500, "SayWarp", "当前已绑定长期密钥；如需配对新设备，请点下方「重新配对」。", ToolTipIcon.Info);
+                return;
+            }
+            CopyToClipboardWithTip(_cfg.pairingCode, "配对码已复制，请粘贴到 Mac 端设置中。");
+        };
 
         _miIp = new ToolStripMenuItem("本机 IP: " + GetPrimaryLanIp() + "  (点击复制)");
         _miIp.Click += (s, e) => CopyToClipboardWithTip(GetPrimaryLanIp(), "本机局域网 IP 已复制。");
@@ -1640,6 +1921,14 @@ public static class SayWarpTrayApp
             SaveConfig();
         };
 
+        _miAllowRemoteEnter = new ToolStripMenuItem("允许对端在粘贴后按回车") { Checked = _cfg.allowRemoteEnter, CheckOnClick = true };
+        _miAllowRemoteEnter.CheckedChanged += (s, e) =>
+        {
+            _cfg.allowRemoteEnter = _miAllowRemoteEnter.Checked;
+            SaveConfig();
+            Log("允许对端在粘贴后按回车: " + (_cfg.allowRemoteEnter ? "开启" : "关闭"));
+        };
+
         var miDebounceRoot = new ToolStripMenuItem("Windows 发送防抖速度");
         int[] presets = new int[] { 200, 300, 600 };
         string[] labels = new string[] { "极速 (200 ms)", "标准 (300 ms · 推荐)", "长句润色 (600 ms)" };
@@ -1689,9 +1978,22 @@ public static class SayWarpTrayApp
         };
 
         var miShowCard = new ToolStripMenuItem("显示配对码卡片...");
-        miShowCard.Click += (s, e) => ShowPairingCard("SayWarp 配对码", "请将下方 8 位随机配对码粘贴到 Mac 端「配对码与角色设置」中：");
+        miShowCard.Click += (s, e) =>
+        {
+            if (!_pairingMode)
+            {
+                MessageBox.Show(
+                    "当前 Windows 已绑定对端设备（使用 256 位长期密钥通信），旧配对码已失效。\n如需绑定新设备，请点击托盘菜单「重新配对（清除绑定并生成新配对码）...」。",
+                    "SayWarp 设备已绑定",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information
+                );
+                return;
+            }
+            ShowPairingCard("SayWarp 配对码", "请将下方 8 位随机配对码粘贴到 Mac 端「配对码与角色设置」中：");
+        };
 
-        var miRegen = new ToolStripMenuItem("重新生成随机配对码...");
+        var miRegen = new ToolStripMenuItem("重新配对（清除绑定并生成新配对码）...");
         miRegen.Click += (s, e) => RegeneratePairingCode();
 
         var miLog = new ToolStripMenuItem("查看实时日志窗口");
@@ -1733,6 +2035,7 @@ public static class SayWarpTrayApp
         menu.Items.Add(_miMirrorHud);
         menu.Items.Add(_miRequireInput);
         menu.Items.Add(_miPressEnter);
+        menu.Items.Add(_miAllowRemoteEnter);
         menu.Items.Add(miDebounceRoot);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_miRestore);
@@ -1829,21 +2132,32 @@ public static class SayWarpTrayApp
     private static void RegeneratePairingCode()
     {
         var r = MessageBox.Show(
-            "确定生成新的随机配对码吗？\n生成后当前连接会断开，需要在 Mac 端重新输入新配对码。",
-            "更换配对码",
+            "确定清除当前设备绑定并生成新的随机配对码吗？\n执行后当前连接与旧长期密钥将失效，需要在 Mac 端重新输入新配对码进行配对。",
+            "重新配对",
             MessageBoxButtons.YesNo,
             MessageBoxIcon.Question
         );
         if (r != DialogResult.Yes) return;
 
-        _cfg.pairingCode = SayWarpCryptoWin.GeneratePairingCode();
-        _masterKey = SayWarpCryptoWin.DeriveMasterKey(_cfg.pairingCode);
+        string newCode = SayWarpCryptoWin.GeneratePairingCode();
+        byte[] newPairMk = SayWarpCryptoWin.DeriveMasterKeyV3Pair(newCode);
+        lock (_configLock)
+        {
+            _cfg.peers.Clear();
+            _cfg.pairingCode = newCode;
+            _pairMasterKeyV3 = newPairMk;
+            _pairingMode = true;
+        }
         SaveConfig();
         DisconnectActiveSession();
 
-        _miCode.Text = "配对码: " + _cfg.pairingCode + "  (点击复制)";
-        Log("已更换新随机配对码: " + _cfg.pairingCode, "已更换新随机配对码");
+        RefreshTrayAppearance();
+        Log("已清除旧设备绑定并开启配对模式（新配对码: " + _cfg.pairingCode + "）", "已清除旧设备绑定并开启配对模式");
         CopyToClipboardWithTip(_cfg.pairingCode, "新配对码 " + _cfg.pairingCode + " 已生成并复制到剪贴板。");
+        ShowPairingCard(
+            "SayWarp 重新配对引导",
+            "已清除旧设备绑定并生成新配对码。请点击复制并粘贴到 Mac 端（绑定成功后本卡片会自动关闭）："
+        );
     }
 
     private static bool IsAutoStartEnabled()
@@ -1927,7 +2241,7 @@ public static class SayWarpTrayApp
             _logBox.SelectionStart = _logBox.Text.Length;
             _logBox.ScrollToCaret();
         }
-        _logForm.Text = "SayWarp Windows 实时日志 (配对码: " + _cfg.pairingCode + " | IP: " + GetPrimaryLanIp() + ")";
+        _logForm.Text = "SayWarp Windows 实时日志 (" + (_pairingMode ? ("配对码: " + _cfg.pairingCode) : "已绑定长期密钥") + " | IP: " + GetPrimaryLanIp() + ")";
         _logForm.Show();
         _logForm.WindowState = FormWindowState.Normal;
         _logForm.BringToFront();
@@ -1938,6 +2252,12 @@ public static class SayWarpTrayApp
         if (_trayIcon == null) return;
         string dirLabel = ModeLabel(_cfg.mode);
         bool animating = (_trayAnimTimer != null && _trayAnimTimer.Enabled);
+        if (_miCode != null)
+        {
+            _miCode.Text = _pairingMode
+                ? ("配对码: " + _cfg.pairingCode + "  (点击复制)")
+                : "设备状态: 已绑定长期密钥（重配点下方）";
+        }
         if (_isConnected)
         {
             if (!animating) _trayIcon.Icon = _iconIdle;
@@ -1948,8 +2268,8 @@ public static class SayWarpTrayApp
         else
         {
             if (!animating) _trayIcon.Icon = _iconWaiting;
-            _trayIcon.Text = "SayWarp - 等待 Mac 连接";
-            _miStatus.Text = "状态: 等待 Mac 连接...";
+            _trayIcon.Text = _pairingMode ? "SayWarp - 等待 Mac 配对" : "SayWarp - 等待已绑定 Mac 连接";
+            _miStatus.Text = _pairingMode ? "状态: 等待 Mac 配对..." : "状态: 等待已绑定 Mac 连接...";
         }
         _miIp.Text = "本机 IP: " + GetPrimaryLanIp() + "  (点击复制)";
     }
@@ -2403,7 +2723,7 @@ public static class SayWarpTrayApp
 
     private static void UdpDiscoveryLoop()
     {
-        byte[] reply = Encoding.UTF8.GetBytes("SAYWARP_WIN_V2:" + _cfg.port);
+        byte[] reply = Encoding.UTF8.GetBytes("SAYWARP_V3:" + _cfg.port + ":" + _cfg.deviceId);
         while (_running)
         {
             try
@@ -2419,7 +2739,7 @@ public static class SayWarpTrayApp
                             byte[] data = udp.Receive(ref remote);
                             if (!IsPrivateOrLoopback(remote.Address)) continue;
                             string msg = Encoding.UTF8.GetString(data);
-                            if (msg.StartsWith("SAYWARP_DISCOVER_V2"))
+                            if (msg.StartsWith("SAYWARP_DISCOVER_V3"))
                             {
                                 udp.Send(reply, reply.Length, remote);
                             }
@@ -2784,68 +3104,247 @@ public static class SayWarpTrayApp
             using (var reader = new StreamReader(stream, new UTF8Encoding(false)))
             using (var writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true })
             {
-                // 1. 发送 16 字节随机挑战
+                // 1. 发送 16 字节随机挑战 (v3)
+                string myDeviceId;
+                bool isPairingSnapshot;
+                byte[] pairMkSnapshot;
+                lock (_configLock)
+                {
+                    myDeviceId = _cfg.deviceId;
+                    isPairingSnapshot = _pairingMode;
+                    pairMkSnapshot = _pairMasterKeyV3;
+                }
+                string myDeviceName = LocalDeviceName();
                 byte[] serverNonce = SayWarpCryptoWin.RandomBytes(16);
                 writer.WriteLine(ser.Serialize(new Dictionary<string, object>
                 {
                     { "type", "challenge" },
-                    { "v", 2 },
-                    { "nonce", Convert.ToBase64String(serverNonce) }
+                    { "v", 3 },
+                    { "nonce", Convert.ToBase64String(serverNonce) },
+                    { "server_id", myDeviceId },
+                    { "device_name", myDeviceName },
+                    { "pairing", isPairingSnapshot }
                 }));
 
                 // 2. 读取客户端挑战响应
                 string authLine = reader.ReadLine();
                 if (string.IsNullOrWhiteSpace(authLine)) return;
                 var authMsg = ser.Deserialize<Dictionary<string, object>>(authLine);
-                if (authMsg == null || !authMsg.ContainsKey("type") || authMsg["type"].ToString() != "auth"
-                    || !authMsg.ContainsKey("client_nonce") || !authMsg.ContainsKey("proof"))
+                if (authMsg == null || !authMsg.ContainsKey("type") || authMsg["type"] == null || authMsg["type"].ToString() != "auth")
                 {
                     writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"握手格式错误\"}");
                     return;
                 }
 
+                int clientVer = 0;
+                if (authMsg.ContainsKey("v") && authMsg["v"] != null)
+                {
+                    try { clientVer = Convert.ToInt32(authMsg["v"]); } catch { clientVer = 0; }
+                }
+                if (clientVer != 3)
+                {
+                    Log("拒绝旧版本协议客户端 (v" + clientVer + "): " + peerIp);
+                    writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"请把 Mac 端升级到 v0.1.3\"}");
+                    return;
+                }
+
+                if (!authMsg.ContainsKey("mode") || authMsg["mode"] == null
+                    || !authMsg.ContainsKey("client_id") || authMsg["client_id"] == null
+                    || !authMsg.ContainsKey("client_nonce") || authMsg["client_nonce"] == null
+                    || !authMsg.ContainsKey("proof") || authMsg["proof"] == null)
+                {
+                    writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"握手格式错误\"}");
+                    return;
+                }
+
+                string authMode = authMsg["mode"].ToString();
+                string clientId = authMsg["client_id"].ToString().Trim();
+                string clientName = authMsg.ContainsKey("device_name") && authMsg["device_name"] != null
+                    ? authMsg["device_name"].ToString().Trim()
+                    : "";
                 byte[] clientNonce = Convert.FromBase64String(authMsg["client_nonce"].ToString());
                 byte[] clientProof = Convert.FromBase64String(authMsg["proof"].ToString());
-                if (clientNonce.Length != 16 || clientProof.Length != 32)
+                if (string.IsNullOrEmpty(clientId) || clientNonce.Length != 16 || clientProof.Length != 32)
                 {
                     writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"握手参数无效\"}");
                     return;
                 }
 
-                SayWarpCryptoWin crypto;
-                byte[] expectedClientProof;
-                byte[] serverProof;
-                SayWarpCryptoWin.DeriveSession(_masterKey, serverNonce, clientNonce, out crypto, out expectedClientProof, out serverProof);
+                SayWarpCryptoWin crypto = null;
+                byte[] expectedClientProof = null;
+                byte[] serverProof = null;
 
-                if (!SayWarpCryptoWin.ConstantTimeEqual(clientProof, expectedClientProof))
+                if (authMode == "pair")
                 {
-                    Log("配对码校验失败，已拒绝: " + peerIp);
-                    long nowTicks = DateTime.UtcNow.Ticks;
-                    long prevTicks = Interlocked.Read(ref _lastAuthFailPromptTicks);
-                    if ((nowTicks - prevTicks) >= TimeSpan.FromSeconds(30).Ticks &&
-                        Interlocked.CompareExchange(ref _lastAuthFailPromptTicks, nowTicks, prevTicks) == prevTicks &&
-                        _uiSync != null && !_consoleMode)
+                    if (!_pairingMode || pairMkSnapshot == null)
                     {
-                        string rejectedIp = peerIp;
+                        Log("拒绝未授权配对请求（当前已绑定其他设备）: " + peerIp);
+                        writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"Windows 已绑定其他设备，请在 Windows 托盘点重新配对\"}");
+                        return;
+                    }
+
+                    SayWarpCryptoWin.DeriveSessionV3(pairMkSnapshot, serverNonce, clientNonce, out crypto, out expectedClientProof, out serverProof);
+                    if (!SayWarpCryptoWin.ConstantTimeEqual(clientProof, expectedClientProof))
+                    {
+                        Log("配对码校验失败，已拒绝: " + peerIp);
+                        long nowTicks = DateTime.UtcNow.Ticks;
+                        long prevTicks = Interlocked.Read(ref _lastAuthFailPromptTicks);
+                        if ((nowTicks - prevTicks) >= TimeSpan.FromSeconds(30).Ticks &&
+                            Interlocked.CompareExchange(ref _lastAuthFailPromptTicks, nowTicks, prevTicks) == prevTicks &&
+                            _uiSync != null && !_consoleMode)
+                        {
+                            string rejectedIp = peerIp;
+                            _uiSync.Post(_ =>
+                            {
+                                ShowPairingCard(
+                                    "检测到 Mac 配对码不匹配",
+                                    "Mac (" + rejectedIp + ") 使用了旧配对码尝试连接。请点击下方复制当前最新配对码并粘贴到 Mac 端："
+                                );
+                            }, null);
+                        }
+                        Thread.Sleep(1000);
+                        writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"配对码不正确\"}");
+                        return;
+                    }
+
+                    // 3a. 配对鉴权通过：下发 256 位随机长期密钥并完成绑定确认
+                    writer.WriteLine(ser.Serialize(new Dictionary<string, object>
+                    {
+                        { "type", "auth_ok" },
+                        { "proof", Convert.ToBase64String(serverProof) }
+                    }));
+
+                    byte[] ltk = SayWarpCryptoWin.RandomBytes(32);
+                    var bindPayload = new Dictionary<string, object>
+                    {
+                        { "type", "pair_bind" },
+                        { "ltk", Convert.ToBase64String(ltk) },
+                        { "server_id", myDeviceId },
+                        { "device_name", myDeviceName }
+                    };
+                    byte[] bindPlain = Encoding.UTF8.GetBytes(ser.Serialize(bindPayload));
+                    var bindEnv = crypto.Seal(bindPlain, SayWarpCryptoWin.DirWinToMac);
+                    writer.WriteLine(ser.Serialize(bindEnv));
+
+                    string ackLine = reader.ReadLine();
+                    if (string.IsNullOrWhiteSpace(ackLine)) return;
+                    var ackEnv = ser.Deserialize<Dictionary<string, object>>(ackLine);
+                    byte[] ackPlain = crypto.Open(ackEnv, SayWarpCryptoWin.DirMacToWin);
+                    var ackMsg = ser.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(ackPlain));
+                    if (ackMsg == null || !ackMsg.ContainsKey("type") || ackMsg["type"] == null
+                        || ackMsg["type"].ToString() != "pair_bind_ack"
+                        || !ackMsg.ContainsKey("client_id") || ackMsg["client_id"] == null
+                        || ackMsg["client_id"].ToString().Trim() != clientId)
+                    {
+                        Log("配对绑定确认失败，已中止: " + peerIp);
+                        return;
+                    }
+
+                    string ackName = ackMsg.ContainsKey("device_name") && ackMsg["device_name"] != null
+                        ? ackMsg["device_name"].ToString().Trim()
+                        : clientName;
+                    string protectedLtk = ProtectLtk(ltk);
+                    if (string.IsNullOrEmpty(protectedLtk))
+                    {
+                        Log("DPAPI 加密长期密钥失败，配对中止");
+                        return;
+                    }
+
+                    lock (_configLock)
+                    {
+                        if (!_pairingMode)
+                        {
+                            Log("配对状态已被并发修改，中止绑定: " + peerIp);
+                            return;
+                        }
+                        _cfg.peers.Clear();
+                        _cfg.peers.Add(new PeerBinding
+                        {
+                            deviceId = clientId,
+                            deviceName = ackName,
+                            ltkProtected = protectedLtk
+                        });
+                        _pairingMode = false;
+                    }
+                    SaveConfig();
+
+                    if (_uiSync != null)
+                    {
                         _uiSync.Post(_ =>
                         {
-                            ShowPairingCard(
-                                "检测到 Mac 配对码不匹配",
-                                "Mac (" + rejectedIp + ") 使用了旧配对码尝试连接。请点击下方复制当前最新配对码并粘贴到 Mac 端："
-                            );
+                            if (_pairingCardForm != null && !_pairingCardForm.IsDisposed && _pairingCardForm.Visible)
+                            {
+                                _pairingCardForm.Hide();
+                            }
+                            RefreshTrayAppearance();
                         }, null);
                     }
-                    Thread.Sleep(1000);
-                    writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"配对码不正确\"}");
+                    string boundDisplay = string.IsNullOrEmpty(ackName) ? peerIp : (ackName + " / " + peerIp);
+                    Log("已完成设备配对并绑定长期密钥: " + boundDisplay);
                     return;
                 }
-
-                // 3. 双向鉴权通过，返回服务端证明
-                writer.WriteLine(ser.Serialize(new Dictionary<string, object>
+                else if (authMode == "bind")
                 {
-                    { "type", "auth_ok" },
-                    { "proof", Convert.ToBase64String(serverProof) }
-                }));
+                    byte[] boundLtk = null;
+                    lock (_configLock)
+                    {
+                        for (int i = 0; i < _cfg.peers.Count; i++)
+                        {
+                            if (_cfg.peers[i].deviceId == clientId)
+                            {
+                                boundLtk = UnprotectLtk(_cfg.peers[i].ltkProtected);
+                                break;
+                            }
+                        }
+                    }
+
+                    if (boundLtk == null)
+                    {
+                        Log("拒绝未绑定设备的连接尝试: " + peerIp);
+                        Thread.Sleep(1000);
+                        writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"Windows 未绑定此设备或已重新配对，请在 Mac 端输入新配对码\"}");
+                        return;
+                    }
+
+                    SayWarpCryptoWin.DeriveSessionV3(boundLtk, serverNonce, clientNonce, out crypto, out expectedClientProof, out serverProof);
+                    if (!SayWarpCryptoWin.ConstantTimeEqual(clientProof, expectedClientProof))
+                    {
+                        Log("长期密钥校验失败，已拒绝: " + peerIp);
+                        Thread.Sleep(1000);
+                        writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"设备长期密钥校验失败，请重新配对\"}");
+                        return;
+                    }
+
+                    if (!string.IsNullOrEmpty(clientName))
+                    {
+                        bool nameChanged = false;
+                        lock (_configLock)
+                        {
+                            for (int i = 0; i < _cfg.peers.Count; i++)
+                            {
+                                if (_cfg.peers[i].deviceId == clientId && _cfg.peers[i].deviceName != clientName)
+                                {
+                                    _cfg.peers[i].deviceName = clientName;
+                                    nameChanged = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (nameChanged) SaveConfig();
+                    }
+
+                    // 3b. 绑定握手通过，返回服务端证明
+                    writer.WriteLine(ser.Serialize(new Dictionary<string, object>
+                    {
+                        { "type", "auth_ok" },
+                        { "proof", Convert.ToBase64String(serverProof) }
+                    }));
+                }
+                else
+                {
+                    writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"不支持的握手模式\"}");
+                    return;
+                }
 
                 // 25 秒读超时 + 3 秒写超时：配合 Mac 端 6 秒空闲心跳，彻底杜绝息屏休眠后的半开僵尸连接
                 client.ReceiveTimeout = 25000;
@@ -2949,6 +3448,7 @@ public static class SayWarpTrayApp
                     {
                         string text = msg.ContainsKey("text") && msg["text"] != null ? msg["text"].ToString() : "";
                         bool enter = msg.ContainsKey("enter") && msg["enter"] is bool && (bool)msg["enter"];
+                        bool effectiveEnter = enter && _cfg.allowRemoteEnter;
                         if (string.IsNullOrEmpty(text))
                         {
                             SendEncryptedToActiveMac(new Dictionary<string, object> { { "type", "paste_ack" }, { "ok", true }, { "message", "empty" } });
@@ -2971,7 +3471,7 @@ public static class SayWarpTrayApp
                         _pasteQueue.Add(new PasteJob
                         {
                             Text = text,
-                            PressEnter = enter,
+                            PressEnter = effectiveEnter,
                             Done = (success, message) => { ok = success; err = message; wait.Set(); }
                         });
                         bool completed = wait.Wait(5000);
@@ -3207,21 +3707,23 @@ internal static class SayWarpSelfTestRunner
         }
 
         Dictionary<string, object> v2;
+        Dictionary<string, object> v3;
         try
         {
             string rawJson = File.ReadAllText(vectorPath, Encoding.UTF8);
             var serializer = new JavaScriptSerializer();
             object parsed = serializer.DeserializeObject(rawJson);
             var root = parsed as Dictionary<string, object>;
-            if (root == null || !root.ContainsKey("v2"))
+            if (root == null || !root.ContainsKey("v2") || !root.ContainsKey("v3"))
             {
-                Console.Error.WriteLine("[FAIL] Missing top-level 'v2' object in: " + vectorPath);
+                Console.Error.WriteLine("[FAIL] Missing top-level 'v2' or 'v3' object in: " + vectorPath);
                 return 1;
             }
             v2 = root["v2"] as Dictionary<string, object>;
-            if (v2 == null)
+            v3 = root["v3"] as Dictionary<string, object>;
+            if (v2 == null || v3 == null)
             {
-                Console.Error.WriteLine("[FAIL] Invalid 'v2' section in: " + vectorPath);
+                Console.Error.WriteLine("[FAIL] Invalid 'v2' or 'v3' section in: " + vectorPath);
                 return 1;
             }
         }
@@ -3232,10 +3734,15 @@ internal static class SayWarpSelfTestRunner
         }
 
         RunNormalizeCodeTests(GetList(v2, "normalize_code"));
-        RunMasterKeyTests(GetList(v2, "master_key"));
-        RunSessionDeriveTests(GetList(v2, "session_derive"));
-        RunFrameTests(GetList(v2, "frames"));
-        RunFrameRejectTests(GetList(v2, "frame_rejects"));
+        RunMasterKeyTests("v2/master_key", GetList(v2, "master_key"), false);
+        RunSessionDeriveTests("v2/session_derive", GetList(v2, "session_derive"), false);
+        RunFrameTests("v2/frames", GetList(v2, "frames"));
+        RunFrameRejectTests("v2/frame_rejects", GetList(v2, "frame_rejects"));
+
+        RunMasterKeyTests("v3/pair_master_key", GetList(v3, "pair_master_key"), true);
+        RunSessionDeriveTests("v3/session_derive", GetList(v3, "session_derive"), true);
+        RunFrameTests("v3/frames", GetList(v3, "frames"));
+        RunFrameRejectTests("v3/frame_rejects", GetList(v3, "frame_rejects"));
 
         Console.WriteLine("Summary: " + _passed + "/" + _total + " passed");
         return (_total > 0 && _passed == _total) ? 0 : 1;
@@ -3300,11 +3807,11 @@ internal static class SayWarpSelfTestRunner
         }
     }
 
-    private static void RunMasterKeyTests(System.Collections.IList items)
+    private static void RunMasterKeyTests(string prefix, System.Collections.IList items, bool isV3Pair)
     {
         if (items == null || items.Count == 0)
         {
-            Record("v2/master_key", false, "missing or empty section");
+            Record(prefix, false, "missing or empty section");
             return;
         }
 
@@ -3312,7 +3819,7 @@ internal static class SayWarpSelfTestRunner
         {
             var item = items[i] as Dictionary<string, object>;
             string name = GetString(item, "name") ?? "(unnamed)";
-            string label = "v2/master_key/" + name;
+            string label = prefix + "/" + name;
             string code = GetString(item, "pairing_code");
             string expectedB64 = GetString(item, "expected_master_key_b64");
             if (code == null || expectedB64 == null)
@@ -3320,7 +3827,9 @@ internal static class SayWarpSelfTestRunner
                 Record(label, false, "missing fields");
                 continue;
             }
-            byte[] actual = SayWarpCryptoWin.DeriveMasterKey(code);
+            byte[] actual = isV3Pair
+                ? SayWarpCryptoWin.DeriveMasterKeyV3Pair(code)
+                : SayWarpCryptoWin.DeriveMasterKey(code);
             string actualB64 = Convert.ToBase64String(actual);
             if (actualB64 == expectedB64)
             {
@@ -3333,11 +3842,11 @@ internal static class SayWarpSelfTestRunner
         }
     }
 
-    private static void RunSessionDeriveTests(System.Collections.IList items)
+    private static void RunSessionDeriveTests(string prefix, System.Collections.IList items, bool isV3)
     {
         if (items == null || items.Count == 0)
         {
-            Record("v2/session_derive", false, "missing or empty section");
+            Record(prefix, false, "missing or empty section");
             return;
         }
 
@@ -3345,7 +3854,7 @@ internal static class SayWarpSelfTestRunner
         {
             var item = items[i] as Dictionary<string, object>;
             string name = GetString(item, "name") ?? "(unnamed)";
-            string label = "v2/session_derive/" + name;
+            string label = prefix + "/" + name;
             try
             {
                 string mkB64 = GetString(item, "master_key_b64");
@@ -3375,10 +3884,20 @@ internal static class SayWarpSelfTestRunner
                 byte[] macKey;
                 byte[] clientProof;
                 byte[] serverProof;
-                SayWarpCryptoWin.DeriveSessionDetails(
-                    mk, sn, cn,
-                    out crypto, out seed, out encKey, out macKey,
-                    out clientProof, out serverProof);
+                if (isV3)
+                {
+                    SayWarpCryptoWin.DeriveSessionDetailsV3(
+                        mk, sn, cn,
+                        out crypto, out seed, out encKey, out macKey,
+                        out clientProof, out serverProof);
+                }
+                else
+                {
+                    SayWarpCryptoWin.DeriveSessionDetails(
+                        mk, sn, cn,
+                        out crypto, out seed, out encKey, out macKey,
+                        out clientProof, out serverProof);
+                }
 
                 var mismatches = new List<string>();
                 if (Convert.ToBase64String(seed) != expSeed) mismatches.Add("seed");
@@ -3403,11 +3922,11 @@ internal static class SayWarpSelfTestRunner
         }
     }
 
-    private static void RunFrameTests(System.Collections.IList items)
+    private static void RunFrameTests(string prefix, System.Collections.IList items)
     {
         if (items == null || items.Count == 0)
         {
-            Record("v2/frames", false, "missing or empty section");
+            Record(prefix, false, "missing or empty section");
             return;
         }
 
@@ -3415,7 +3934,7 @@ internal static class SayWarpSelfTestRunner
         {
             var item = items[i] as Dictionary<string, object>;
             string name = GetString(item, "name") ?? "(unnamed)";
-            string label = "v2/frames/" + name;
+            string label = prefix + "/" + name;
             try
             {
                 string encB64 = GetString(item, "enc_key_b64");
@@ -3482,19 +4001,23 @@ internal static class SayWarpSelfTestRunner
         }
     }
 
-    private static string MapOpenError(string message)
+    private static string MapOpenErrorCode(SayWarpOpenErrorCode code)
     {
-        if (message == "mac mismatch") return "mac_mismatch";
-        if (message == "replay detected") return "replay_detected";
-        if (message == "invalid frame" || message == "invalid frame sizes") return "invalid_frame";
-        return message ?? "";
+        switch (code)
+        {
+            case SayWarpOpenErrorCode.MacMismatch: return "mac_mismatch";
+            case SayWarpOpenErrorCode.ReplayDetected: return "replay_detected";
+            case SayWarpOpenErrorCode.InvalidFrame: return "invalid_frame";
+            case SayWarpOpenErrorCode.DecryptionFailed: return "decryption_failed";
+            default: return "unknown_error";
+        }
     }
 
-    private static void RunFrameRejectTests(System.Collections.IList items)
+    private static void RunFrameRejectTests(string prefix, System.Collections.IList items)
     {
         if (items == null || items.Count == 0)
         {
-            Record("v2/frame_rejects", false, "missing or empty section");
+            Record(prefix, false, "missing or empty section");
             return;
         }
 
@@ -3502,7 +4025,7 @@ internal static class SayWarpSelfTestRunner
         {
             var item = items[i] as Dictionary<string, object>;
             string name = GetString(item, "name") ?? "(unnamed)";
-            string label = "v2/frame_rejects/" + name;
+            string label = prefix + "/" + name;
             try
             {
                 string encB64 = GetString(item, "enc_key_b64");
@@ -3549,9 +4072,9 @@ internal static class SayWarpSelfTestRunner
                     receiver.Open(frame, dir);
                     Record(label, false, "expected error '" + expectedErr + "', but Open succeeded");
                 }
-                catch (InvalidOperationException iex)
+                catch (SayWarpCryptoException cex)
                 {
-                    string actualErr = MapOpenError(iex.Message);
+                    string actualErr = MapOpenErrorCode(cex.Code);
                     if (actualErr == expectedErr)
                     {
                         Record(label, true, null);

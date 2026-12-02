@@ -69,6 +69,9 @@ Not at all — it is built specifically to pair with software/hardware KVMs.
 **Why does `Mac → Win` need zero macOS permissions while `Win → Mac` asks for Accessibility?**  
 In `Mac → Win` mode, Mac only captures text inside its own invisible key window. Only when Mac acts as a receiver (`Win → Mac` or `Auto`) does macOS require Accessibility permission to simulate `Cmd+V`.
 
+**Can someone on the same Wi-Fi eavesdrop or inject text into my computer?**  
+No. The 8-character pairing code is used only once during initial pairing (`PBKDF2-HMAC-SHA256`, 200,000 iterations). Once paired, both sides exchange a 256-bit random long-term key (protected by macOS Keychain and Windows DPAPI) and bind strictly to each other's `device_id` — the client disconnects immediately without ever sending an auth proof to an unbound/spoofed host. Every payload frame uses per-session `AES-256-CBC + HMAC-SHA256` (Encrypt-then-MAC) with monotonic anti-replay counters, private-LAN IP allowlisting, and a local receiver toggle for remote Enter-after-paste.
+
 **Does it support Mac ↔ Mac or multiple Windows machines?**  
 `v0.1.x` focuses on rock-solid `1 Mac ↔ 1 Windows` relaying. Peer-to-peer `Mac ↔ Mac` / `Win ↔ Win` (`v0.2.x`) and `1-to-N` multi-device focus routing (`v1.0.0`) are on the roadmap.
 

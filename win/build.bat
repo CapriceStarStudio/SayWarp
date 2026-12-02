@@ -22,6 +22,7 @@ echo 正在使用系统自带 .NET Framework 编译器构建单文件 SayWarp.ex
     /win32manifest:"%SCRIPT_DIR%app.manifest" ^
     /r:System.Windows.Forms.dll ^
     /r:System.Drawing.dll ^
+    /r:System.Security.dll ^
     /r:System.Web.Extensions.dll ^
     /r:"%NET_DIR%\WPF\UIAutomationClient.dll" ^
     /r:"%NET_DIR%\WPF\UIAutomationTypes.dll" ^

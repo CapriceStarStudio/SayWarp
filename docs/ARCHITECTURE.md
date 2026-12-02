@@ -10,7 +10,7 @@ flowchart LR
         M_FM["FocusMonitor\n(光标 & 前台应用监听)"]
         M_PASTE["MacPasteHelper\n(NSPasteboard + CGEvent Cmd+V)"]
         M_NET["NetworkClient\n(双队列全双工 + UDP 发现)"]
-        M_CRYPTO["WarpCrypto v2\n(CommonCrypto)"]
+        M_CRYPTO["WarpCrypto v3\n(CommonCrypto / Keychain)"]
     end
 
     subgraph LAN["局域网 (TCP 38765 / UDP 38766)"]
@@ -18,7 +18,7 @@ flowchart LR
     end
 
     subgraph WIN["Windows 端 (C# WinForms 单文件 SayWarp.exe，.NET Framework 4.8)"]
-        W_CRYPTO["SayWarpCryptoWin v2\n(.NET Cryptography)"]
+        W_CRYPTO["SayWarpCryptoWin v3\n(.NET Cryptography / DPAPI)"]
         W_SRV["TCP Server & UDP Responder\n(私网 IP 白名单)"]
         W_FM["FocusMonitorLoop\n(GetCursorPos + Foreground)"]
         W_PASTE["STA PasteWorkerLoop\n(Clipboard + SendInput Ctrl+V)"]
@@ -73,34 +73,74 @@ SayWarp/
 
 ## 3. 局域网自动发现协议（UDP 38766）
 
-- Mac 端遍历所有活跃且支持广播的 IPv4 网卡广播地址（含 `255.255.255.255`），向 UDP `38766` 发送探测包：`SAYWARP_DISCOVER_V2`。
-- Windows 端校验来源为私网/回环 IP 后，回复：`SAYWARP_WIN_V2:<tcpPort>`（例如 `SAYWARP_WIN_V2:38765`）。
-- Mac 端直接从 UDP `recvfrom` 的对端地址提取 Windows 局域网 IP，发起 TCP 连接。
+- Mac 端遍历所有活跃且支持广播的 IPv4 网卡广播地址（含 `255.255.255.255`），向 UDP `38766` 发送探测包：`SAYWARP_DISCOVER_V3`。
+- Windows 端校验来源为私网/回环 IP 后，回复：`SAYWARP_V3:<tcpPort>:<device_id>`（例如 `SAYWARP_V3:38765:00112233445566778899aabbccddeeff`）。
+- Mac 端在 **700ms** 窗口内收集所有合法回复并提取对端 IP、端口与 `device_id`：
+  - **已绑定对端时**：只连接 `device_id` 与本地已绑定记录完全匹配的主机；若 700ms 内未收到匹配回复，则回退尝试该对端上次成功连接的 IP。
+  - **未绑定（配对模式）时**：优先连接探测回复中的候选主机（或用户手动指定的 IP）。
 
-## 4. v2 端到端加密握手与帧格式（TCP 38765）
+## 4. v3 端到端加密握手与帧格式（TCP 38765）
 
 所有 TCP 消息均采用 **NDJSON**（每行一条完整 UTF-8 JSON，以 `\n` 结尾）。
 
-### 4.1 密钥派生
+### 4.1 设备身份与两种主密钥来源
 
-1. 配对码标准化：`normCode = trim(pairingCode).toUpperCase()`。
-2. 主密钥派生（标准单块 PBKDF2-HMAC-SHA256，与 macOS `CommonCrypto` 和 .NET Framework 4.5+ 逐字节一致）：
-   - `masterKey = PBKDF2_HMAC_SHA256(password = UTF8(normCode), salt = UTF8("SayWarp-v2-Salt"), iterations = 10000, dkLen = 32)`
+1. **设备 ID 与名称**：每台设备首次启动生成随机 16 字节 `device_id`（32 位小写十六进制）持久化保存，并在握手/配对消息中附带 `device_name`（本机主机名，供多机演进显示，可为空）。
+2. **首次配对主密钥（仅配对一次使用）**：
+   - 配对码标准化：`normCode = trim(pairingCode).toUpperCase()`。
+   - `masterKey = PBKDF2_HMAC_SHA256(password = UTF8(normCode), salt = UTF8("SayWarp-v3-Pair"), iterations = 200000, dkLen = 32)`。
+3. **长期绑定主密钥（日常重连使用）**：
+   - 首次配对成功后，Windows 生成 256 位（32 字节）随机长期密钥 `ltk`，通过加密通道下发并完成绑定。
+   - 之后所有连接直接使用 `masterKey = ltk`（不再走 PBKDF2），并严格校验对端 `server_id` / `client_id`。
+   - **密钥存储**：Mac 端 `ltk` 存入系统钥匙串（`Security` 框架，`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`；仅钥匙串写入失败时回退至 `0600` 配置文件）；Windows 端使用 `DPAPI`（`ProtectedData.Protect`，`DataProtectionScope.CurrentUser`）加密后存入本地配置。两端的 `peers` 配置均采用列表结构，为后续多机绑定预留结构。
 
-### 4.2 双向挑战-响应握手
+### 4.2 双向挑战-响应与配对绑定握手
+
+1. **Challenge（Server → Client）**：
+   - `{"type":"challenge","v":3,"nonce":"<b64 16B>","server_id":"<device_id>","device_name":"<hostname>","pairing":true|false}`
+   - 若 Mac 端已绑定对端但 `server_id` 与本地绑定不一致，**直接断开连接，绝不发送 `auth` / `proof`**。
+   - 若 `v != 3`，双方拒绝兼容旧版 v2。
+2. **会话密钥派生（双方使用 `-v3` 域分离标签）**：
+   - `combined = serverNonce || clientNonce`
+   - `seed = HMAC_SHA256(masterKey, combined)`
+   - `encKey = HMAC_SHA256(seed, "saywarp-enc-v3")`
+   - `macKey = HMAC_SHA256(seed, "saywarp-mac-v3")`
+   - `clientProof = HMAC_SHA256(macKey, "client-auth-v3" || combined)`
+   - `serverProof = HMAC_SHA256(macKey, "server-auth-v3" || combined)`
+3. **一次性配对绑定（`mode = "pair"`，仅 Windows 处于配对模式时允许）**：
 
 ```mermaid
 sequenceDiagram
     participant M as Mac Client
-    participant W as Windows Server
+    participant W as Windows Server (Pairing Mode)
 
     M->>W: TCP Connect (Port 38765)
-    W->>M: {"type":"challenge","v":2,"nonce":"<b64 16B serverNonce>"}
-    Note over M: 生成 16B clientNonce<br/>combined = serverNonce || clientNonce<br/>seed = HMAC(masterKey, combined)<br/>encKey = HMAC(seed, "saywarp-enc-v2")<br/>macKey = HMAC(seed, "saywarp-mac-v2")<br/>clientProof = HMAC(macKey, "client-auth-v2" || combined)
-    M->>W: {"type":"auth","client_nonce":"<b64>","proof":"<b64 clientProof>"}
-    Note over W: 常量时间比对 clientProof<br/>失败则 Sleep(1000ms) 并返回 auth_fail
+    W->>M: {"type":"challenge","v":3,"nonce":...,"server_id":...,"device_name":...,"pairing":true}
+    Note over M: 使用 PBKDF2-v3(200,000 轮) 派生会话密钥与 clientProof
+    M->>W: {"type":"auth","v":3,"mode":"pair","client_id":...,"device_name":...,"client_nonce":...,"proof":...}
+    Note over W: 常量时间校验 clientProof；若未处配对模式或校验失败则返回 auth_fail
     W->>M: {"type":"auth_ok","proof":"<b64 serverProof>"}
-    Note over M: 常量时间比对 serverProof = HMAC(macKey, "server-auth-v2" || combined)<br/>双方进入全双工加密帧状态
+    Note over M: 常量时间校验 serverProof
+    W->>M: [加密帧] {"type":"pair_bind","ltk":"<b64 32B>","server_id":...,"device_name":...}
+    Note over M: 保存 ltk (Keychain) 与 peers[0]，清空配对码
+    M->>W: [加密帧] {"type":"pair_bind_ack","client_id":...,"device_name":...}
+    Note over W: DPAPI 加密保存 ltk 与 client_id，退出配对模式并关闭当前配对连接
+```
+
+4. **日常绑定重连（`mode = "bind"`）**：
+
+```mermaid
+sequenceDiagram
+    participant M as Mac Client
+    participant W as Windows Server (Bound)
+
+    M->>W: TCP Connect (Port 38765)
+    W->>M: {"type":"challenge","v":3,"nonce":...,"server_id":...,"device_name":...,"pairing":false}
+    Note over M: 校验 server_id == 已绑定 peer.deviceId（不匹配直接断开不发 proof）<br/>masterKey = Keychain LTK (256-bit)
+    M->>W: {"type":"auth","v":3,"mode":"bind","client_id":...,"device_name":...,"client_nonce":...,"proof":...}
+    Note over W: 按 client_id 查找 DPAPI 加密保存的 LTK 并常量时间校验 clientProof
+    W->>M: {"type":"auth_ok","proof":"<b64 serverProof>"}
+    Note over M: 常量时间校验 serverProof，双方进入全双工加密帧状态
 ```
 
 ### 4.3 加密数据帧结构
