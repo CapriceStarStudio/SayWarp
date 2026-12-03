@@ -189,3 +189,4 @@ sequenceDiagram
   - 主 UI 线程（STA）：托管托盘 `NotifyIcon`、日志窗口、以及 `WinCatchForm` 隐形发件舱。
   - `PasteWorkerLoop`（独立 STA 线程）：通过 `BlockingCollection` 串行执行剪贴板读写与 `SendInput(Ctrl+V)`，避免多线程竞争系统剪贴板。
   - `HandleClient` 退出清理采用 `object.ReferenceEquals(_activeSession, mySession)` 保护，防止旧连接断开时误清空新连接会话。
+  - 连接与鉴权防护：未完成握手的并发连接上限为 4 个（超限直接关闭，不创建线程）；握手阶段读写超时 5 秒（鉴权通过后切为 25 秒读 / 3 秒写）；鉴权失败采用全局指数退避（1s → 2s → 4s → 8s → 16s → 30s 上限），退避期间拒绝新连接，任一次鉴权成功或用户手动重新配对后清零。

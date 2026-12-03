@@ -653,9 +653,19 @@ public static class SayWarpTrayApp
     private static readonly BlockingCollection<PasteJob> _pasteQueue = new BlockingCollection<PasteJob>();
     private static readonly object _sessionLock = new object();
     private static readonly object _configLock = new object();
+    private static readonly object _connGuardLock = new object();
     private static readonly object _logLock = new object();
     private static readonly List<string> _logHistory = new List<string>();
     private static readonly byte[] _dpapiEntropy = Encoding.UTF8.GetBytes("SayWarp-v3-LTK");
+
+    private const int MaxPendingHandshakes = 4;
+    private const int HandshakeTimeoutMs = 5000;
+    private const int MaxAuthBackoffSeconds = 30;
+    private static int _pendingHandshakes = 0;
+    private static int _consecutiveAuthFailures = 0;
+    private static long _authBackoffUntilUtcTicks = 0;
+    private static long _lastPendingLimitLogTicks = 0;
+    private static long _lastBackoffRejectLogTicks = 0;
 
     private static ActiveSession _activeSession = null;
     private static AppConfig _cfg = new AppConfig();
@@ -2151,6 +2161,7 @@ public static class SayWarpTrayApp
             _pairingMode = true;
         }
         SaveConfig();
+        ResetAuthBackoff();
         DisconnectActiveSession();
 
         RefreshTrayAppearance();
@@ -2689,6 +2700,84 @@ public static class SayWarpTrayApp
         return false;
     }
 
+    private static bool TryAcquirePendingHandshakeSlot()
+    {
+        lock (_connGuardLock)
+        {
+            if (_pendingHandshakes >= MaxPendingHandshakes)
+            {
+                return false;
+            }
+            _pendingHandshakes++;
+            return true;
+        }
+    }
+
+    private static void ReleasePendingHandshakeSlot()
+    {
+        lock (_connGuardLock)
+        {
+            if (_pendingHandshakes > 0)
+            {
+                _pendingHandshakes--;
+            }
+        }
+    }
+
+    private static bool TryGetAuthBackoffRemainingMs(out int remainingMs)
+    {
+        lock (_connGuardLock)
+        {
+            long remainTicks = _authBackoffUntilUtcTicks - DateTime.UtcNow.Ticks;
+            if (remainTicks > 0)
+            {
+                remainingMs = (int)Math.Min((long)int.MaxValue, (remainTicks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond);
+                return true;
+            }
+            remainingMs = 0;
+            return false;
+        }
+    }
+
+    private static void RecordAuthFailure(out int failCount, out int backoffSeconds)
+    {
+        lock (_connGuardLock)
+        {
+            _consecutiveAuthFailures++;
+            failCount = _consecutiveAuthFailures;
+            int shift = Math.Min(_consecutiveAuthFailures - 1, 5);
+            backoffSeconds = Math.Min(MaxAuthBackoffSeconds, 1 << shift);
+            long untilTicks = DateTime.UtcNow.AddSeconds(backoffSeconds).Ticks;
+            if (untilTicks > _authBackoffUntilUtcTicks)
+            {
+                _authBackoffUntilUtcTicks = untilTicks;
+            }
+        }
+    }
+
+    private static void ResetAuthBackoff()
+    {
+        lock (_connGuardLock)
+        {
+            _consecutiveAuthFailures = 0;
+            _authBackoffUntilUtcTicks = 0;
+        }
+    }
+
+    private static bool ShouldLogGuardThrottle(ref long lastTicks, int intervalMs)
+    {
+        lock (_connGuardLock)
+        {
+            long now = DateTime.UtcNow.Ticks;
+            if ((now - lastTicks) >= TimeSpan.FromMilliseconds(intervalMs).Ticks)
+            {
+                lastTicks = now;
+                return true;
+            }
+            return false;
+        }
+    }
+
     private static void TcpServerLoop()
     {
         while (_running)
@@ -2707,8 +2796,36 @@ public static class SayWarpTrayApp
                         client.Close();
                         continue;
                     }
-                    var t = new Thread(() => HandleClient(client)) { IsBackground = true };
-                    t.Start();
+                    int remainMs;
+                    if (TryGetAuthBackoffRemainingMs(out remainMs))
+                    {
+                        if (ShouldLogGuardThrottle(ref _lastBackoffRejectLogTicks, 2000))
+                        {
+                            int remainSec = (remainMs + 999) / 1000;
+                            Log("全局鉴权退避中（剩余 " + remainSec + " 秒），已拒绝新连接: " + remoteIp);
+                        }
+                        try { client.Close(); } catch { }
+                        continue;
+                    }
+                    if (!TryAcquirePendingHandshakeSlot())
+                    {
+                        if (ShouldLogGuardThrottle(ref _lastPendingLimitLogTicks, 2000))
+                        {
+                            Log("未完成握手连接数已达上限 (" + MaxPendingHandshakes + ")，已拒绝新连接: " + remoteIp);
+                        }
+                        try { client.Close(); } catch { }
+                        continue;
+                    }
+                    try
+                    {
+                        var t = new Thread(() => HandleClient(client)) { IsBackground = true };
+                        t.Start();
+                    }
+                    catch
+                    {
+                        ReleasePendingHandshakeSlot();
+                        try { client.Close(); } catch { }
+                    }
                 }
             }
             catch (Exception ex)
@@ -3093,18 +3210,22 @@ public static class SayWarpTrayApp
 
     private static void HandleClient(TcpClient client)
     {
-        string peerIp = ((IPEndPoint)client.Client.RemoteEndPoint).Address.ToString();
+        string peerIp = "unknown";
         var ser = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
         ActiveSession mySession = null;
+        bool holdingPendingSlot = true;
 
         try
         {
-            client.NoDelay = true;
-            client.ReceiveTimeout = 15000;
             using (client)
-            using (var stream = client.GetStream())
-            using (var reader = new StreamReader(stream, new UTF8Encoding(false)))
-            using (var writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true })
+            {
+                peerIp = ((IPEndPoint)client.Client.RemoteEndPoint).Address.ToString();
+                client.NoDelay = true;
+                client.ReceiveTimeout = HandshakeTimeoutMs;
+                client.SendTimeout = HandshakeTimeoutMs;
+                using (var stream = client.GetStream())
+                using (var reader = new StreamReader(stream, new UTF8Encoding(false)))
+                using (var writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true })
             {
                 // 1. 发送 16 字节随机挑战 (v3)
                 string myDeviceId;
@@ -3134,6 +3255,10 @@ public static class SayWarpTrayApp
                 var authMsg = ser.Deserialize<Dictionary<string, object>>(authLine);
                 if (authMsg == null || !authMsg.ContainsKey("type") || authMsg["type"] == null || authMsg["type"].ToString() != "auth")
                 {
+                    int failCount;
+                    int delaySec;
+                    RecordAuthFailure(out failCount, out delaySec);
+                    Log("握手格式错误，已拒绝: " + peerIp + "（连续失败 " + failCount + " 次，全局退避 " + delaySec + " 秒）");
                     writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"握手格式错误\"}");
                     return;
                 }
@@ -3155,6 +3280,10 @@ public static class SayWarpTrayApp
                     || !authMsg.ContainsKey("client_nonce") || authMsg["client_nonce"] == null
                     || !authMsg.ContainsKey("proof") || authMsg["proof"] == null)
                 {
+                    int failCount;
+                    int delaySec;
+                    RecordAuthFailure(out failCount, out delaySec);
+                    Log("握手字段缺失，已拒绝: " + peerIp + "（连续失败 " + failCount + " 次，全局退避 " + delaySec + " 秒）");
                     writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"握手格式错误\"}");
                     return;
                 }
@@ -3168,7 +3297,20 @@ public static class SayWarpTrayApp
                 byte[] clientProof = Convert.FromBase64String(authMsg["proof"].ToString());
                 if (string.IsNullOrEmpty(clientId) || clientNonce.Length != 16 || clientProof.Length != 32)
                 {
+                    int failCount;
+                    int delaySec;
+                    RecordAuthFailure(out failCount, out delaySec);
+                    Log("握手参数无效，已拒绝: " + peerIp + "（连续失败 " + failCount + " 次，全局退避 " + delaySec + " 秒）");
                     writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"握手参数无效\"}");
+                    return;
+                }
+
+                int remainMs;
+                if (TryGetAuthBackoffRemainingMs(out remainMs))
+                {
+                    int remainSec = (remainMs + 999) / 1000;
+                    Log("全局鉴权退避中（剩余 " + remainSec + " 秒），已拒绝握手: " + peerIp);
+                    writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"鉴权尝试过于频繁，请稍后再试\"}");
                     return;
                 }
 
@@ -3180,7 +3322,10 @@ public static class SayWarpTrayApp
                 {
                     if (!_pairingMode || pairMkSnapshot == null)
                     {
-                        Log("拒绝未授权配对请求（当前已绑定其他设备）: " + peerIp);
+                        int failCount;
+                        int delaySec;
+                        RecordAuthFailure(out failCount, out delaySec);
+                        Log("拒绝未授权配对请求（当前已绑定其他设备）: " + peerIp + "（连续失败 " + failCount + " 次，全局退避 " + delaySec + " 秒）");
                         writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"Windows 已绑定其他设备，请在 Windows 托盘点重新配对\"}");
                         return;
                     }
@@ -3188,7 +3333,10 @@ public static class SayWarpTrayApp
                     SayWarpCryptoWin.DeriveSessionV3(pairMkSnapshot, serverNonce, clientNonce, out crypto, out expectedClientProof, out serverProof);
                     if (!SayWarpCryptoWin.ConstantTimeEqual(clientProof, expectedClientProof))
                     {
-                        Log("配对码校验失败，已拒绝: " + peerIp);
+                        int failCount;
+                        int delaySec;
+                        RecordAuthFailure(out failCount, out delaySec);
+                        Log("配对码校验失败，已拒绝: " + peerIp + "（连续失败 " + failCount + " 次，全局退避 " + delaySec + " 秒）");
                         long nowTicks = DateTime.UtcNow.Ticks;
                         long prevTicks = Interlocked.Read(ref _lastAuthFailPromptTicks);
                         if ((nowTicks - prevTicks) >= TimeSpan.FromSeconds(30).Ticks &&
@@ -3204,12 +3352,12 @@ public static class SayWarpTrayApp
                                 );
                             }, null);
                         }
-                        Thread.Sleep(1000);
                         writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"配对码不正确\"}");
                         return;
                     }
 
-                    // 3a. 配对鉴权通过：下发 256 位随机长期密钥并完成绑定确认
+                    // 3a. 配对鉴权通过：清零退避并下发 256 位随机长期密钥完成绑定确认
+                    ResetAuthBackoff();
                     writer.WriteLine(ser.Serialize(new Dictionary<string, object>
                     {
                         { "type", "auth_ok" },
@@ -3325,8 +3473,10 @@ public static class SayWarpTrayApp
 
                     if (boundLtk == null)
                     {
-                        Log("拒绝未绑定设备的连接尝试: " + peerIp);
-                        Thread.Sleep(1000);
+                        int failCount;
+                        int delaySec;
+                        RecordAuthFailure(out failCount, out delaySec);
+                        Log("拒绝未绑定设备的连接尝试: " + peerIp + "（连续失败 " + failCount + " 次，全局退避 " + delaySec + " 秒）");
                         writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"Windows 未绑定此设备或已重新配对，请在 Mac 端输入新配对码\"}");
                         return;
                     }
@@ -3334,8 +3484,10 @@ public static class SayWarpTrayApp
                     SayWarpCryptoWin.DeriveSessionV3(boundLtk, serverNonce, clientNonce, out crypto, out expectedClientProof, out serverProof);
                     if (!SayWarpCryptoWin.ConstantTimeEqual(clientProof, expectedClientProof))
                     {
-                        Log("长期密钥校验失败，已拒绝: " + peerIp);
-                        Thread.Sleep(1000);
+                        int failCount;
+                        int delaySec;
+                        RecordAuthFailure(out failCount, out delaySec);
+                        Log("长期密钥校验失败，已拒绝: " + peerIp + "（连续失败 " + failCount + " 次，全局退避 " + delaySec + " 秒）");
                         writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"设备长期密钥校验失败，请重新配对\"}");
                         return;
                     }
@@ -3358,7 +3510,8 @@ public static class SayWarpTrayApp
                         if (nameChanged) SaveConfig();
                     }
 
-                    // 3b. 绑定握手通过，返回服务端证明
+                    // 3b. 绑定握手通过，清零退避并返回服务端证明
+                    ResetAuthBackoff();
                     writer.WriteLine(ser.Serialize(new Dictionary<string, object>
                     {
                         { "type", "auth_ok" },
@@ -3367,8 +3520,18 @@ public static class SayWarpTrayApp
                 }
                 else
                 {
+                    int failCount;
+                    int delaySec;
+                    RecordAuthFailure(out failCount, out delaySec);
+                    Log("不支持的握手模式，已拒绝: " + peerIp + "（连续失败 " + failCount + " 次，全局退避 " + delaySec + " 秒）");
                     writer.WriteLine("{\"type\":\"auth_fail\",\"message\":\"不支持的握手模式\"}");
                     return;
+                }
+
+                if (holdingPendingSlot)
+                {
+                    ReleasePendingHandshakeSlot();
+                    holdingPendingSlot = false;
                 }
 
                 // 25 秒读超时 + 3 秒写超时：配合 Mac 端 6 秒空闲心跳，彻底杜绝息屏休眠后的半开僵尸连接
@@ -3537,6 +3700,7 @@ public static class SayWarpTrayApp
                     }
                 }
             }
+            }
         }
         catch (Exception ex)
         {
@@ -3544,6 +3708,11 @@ public static class SayWarpTrayApp
         }
         finally
         {
+            if (holdingPendingSlot)
+            {
+                ReleasePendingHandshakeSlot();
+                holdingPendingSlot = false;
+            }
             bool cleared = false;
             lock (_sessionLock)
             {
