@@ -9,6 +9,7 @@ Mac ↔ Windows 双机共用一套键鼠时，把一台电脑上语音输入法�
 
 - 2026-11-29 发布 v0.1.0 开源首版和 v0.1.1（双端安装版 + 便携版）；2026-11-30 发布 v0.1.2（Windows 粘贴加固、脱敏诊断日志）
 - 2026-11-30 补齐工作室项目规范文件；完成架构审查。下一步：v0.1.3 安全加固（A1 → A2 → A3，Gemini 做、Claude 复审），任务卡见 `Studio/Review_2026-11-30_架构审查.md`
+- 2026-12-08 v0.1.3 安全加固完成（协议 v3：一次性配对 + 256 位长期密钥设备绑定、`pair_done` 两端同步确认、握手限速），A1–A3 均由 Claude 复审通过。下一步：发布 v0.1.3，然后讨论 v0.2（多机路由见 `Studio/Decisions.md` D-10，复审遗留 R5、R6）
 
 ## 先读哪些文档
 
@@ -67,7 +68,7 @@ git tag v0.1.3 && git push origin main --tags && git push github main --tags
 - **零第三方运行时依赖**：Mac 只用系统框架；Windows 只用系统自带 .NET Framework 4.8 的 `csc.exe`，`Program.cs` 保持 C# 5.0 语法（详见 `CONTRIBUTING.md`）
 - **协议两端必须同步改**：加密、握手、消息类型、端口任何一处改动，`mac/Sources/` 和 `win/Program.cs` 一起改，并更新 `docs/ARCHITECTURE.md`
 - **日志不落敏感内容**：日志里绝不写语音原文和配对码
-- **改版本号要改齐**：`win/Program.cs`（AssemblyVersion 和启动日志）、`win/app.manifest`、`win/installer.iss`、`mac/build.sh`（CFBundleShortVersionString）、`CHANGELOG.md`、README 路线图
+- **改版本号要改齐**（共 9 处）：`win/Program.cs`（AssemblyVersion、AssemblyFileVersion、启动日志）、`win/app.manifest`、`win/installer.iss`、`mac/build.sh`（CFBundleShortVersionString，以及构建号 CFBundleVersion 每版加 1）、`mac/Sources/main.swift`（启动日志）、`.github/workflows/release.yml`（`$ver` 默认值）、`CHANGELOG.md`、README 路线图。改完用 `grep -rn "旧版本号" win mac/Sources mac/*.sh .github README*.md` 确认没有漏的
 - 中英文 README 保持一致，改一边同步另一边
 
 ## 给 Codex 的补充

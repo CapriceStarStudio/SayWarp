@@ -21,8 +21,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("SayWarp")]
 [assembly: AssemblyDescription("Cross-computer voice-text portal for Mac <-> Windows")]
 [assembly: AssemblyProduct("SayWarp")]
-[assembly: AssemblyVersion("0.1.2.0")]
-[assembly: AssemblyFileVersion("0.1.2.0")]
+[assembly: AssemblyVersion("0.1.3.0")]
+[assembly: AssemblyFileVersion("0.1.3.0")]
 
 public enum SayWarpOpenErrorCode
 {
@@ -932,7 +932,7 @@ public static class SayWarpTrayApp
             tcpThread.Start();
 
             string lanIps = string.Join(", ", GetLanIPs());
-            Log("SayWarp 双向加密引擎已启动 (v0.1.2)");
+            Log("SayWarp 双向加密引擎已启动 (v0.1.3)");
             Log("当前角色模式  : " + ModeLabel(_cfg.mode));
             Log("设备 ID       : " + _cfg.deviceId);
             Log("配对状态      : " + (_pairingMode ? "待配对（一次性配对码已就绪）" : "已绑定对端长期密钥"));

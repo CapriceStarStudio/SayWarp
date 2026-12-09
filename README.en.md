@@ -27,11 +27,13 @@ Keep your favorite voice dictation setup (a Bluetooth voice remote + [SayAll](ht
 - **Smart Input-Box Detection**: On Windows, SayWarp arms only when you focus an actual editable text field (Chrome/Edge, VS Code, WeChat, Word, Notepad, Terminal, etc.) and disarms the moment you click away.
 - **Live Mirrored Subtitle Capsule**: Shows real-time dictation right in the bottom-right corner of the receiving screen (click-through, never steals focus) with a matching pixel-art alien-cat status animation.
 - **3-Mode Bidirectional Sync**: Choose `Mac → Win` (recommended, zero macOS permissions), `Win → Mac`, or `Auto Bidirectional` right during pairing, and switch anytime from either machine.
-- **End-to-End Encrypted (v2) & Sleep-Resilient**: Auto-generated 8-char pairing code, `PBKDF2-HMAC-SHA256`, mutual challenge-response, per-session `AES-256-CBC` + `HMAC-SHA256`, monotonic replay protection, private-LAN allowlist, and automatic reconnect after sleep/wake.
+- **End-to-End Encrypted (v3), Device-Bound & Sleep-Resilient**: the 8-char pairing code is used only once for first pairing; afterwards both sides handshake with a random 256-bit long-term key bound to the paired device (stored in the macOS Keychain / Windows DPAPI). Per-session `AES-256-CBC` + `HMAC-SHA256`, monotonic replay protection, private-LAN allowlist, handshake rate limiting, and automatic reconnect after sleep/wake.
 
 ## Install
 
 Download installers from [GitHub Releases](https://github.com/CapriceStarStudio/SayWarp/releases):
+
+> ⚠️ **Upgrading from v0.1.2 or earlier to v0.1.3: upgrade the Mac and the Windows app together.** v0.1.3 uses the new v3 protocol and is not compatible with older versions; if only one side is upgraded, an old Mac will stay on "Searching". Once both sides are upgraded they pair automatically using your existing pairing code — no action needed.
 
 - **macOS** (**Apple Silicon `arm64`** & **Intel `x86_64`**, **macOS 13.0+**):
   - **Recommended · One-line install (no Gatekeeper warning)**:

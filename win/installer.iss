@@ -1,6 +1,6 @@
 ﻿#define MyAppName "SayWarp"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.2"
+  #define MyAppVersion "0.1.3"
 #endif
 #define MyAppPublisher "CapriceStarStudio"
 #define MyAppURL "https://github.com/CapriceStarStudio/SayWarp"

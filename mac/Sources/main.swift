@@ -565,7 +565,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
 
     private func setupNetworking() {
         networkClient = NetworkClient(config: config)
-        WarpLog.write("SayWarp macOS 已启动 (v0.1.2, mode=\(config.mode.rawValue))")
+        WarpLog.write("SayWarp macOS 已启动 (v0.1.3, mode=\(config.mode.rawValue))")
         networkClient.onStateChanged = { [weak self] state in
             guard let self else { return }
             self.connectionState = state
